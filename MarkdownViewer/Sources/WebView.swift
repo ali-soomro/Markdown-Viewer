@@ -33,7 +33,7 @@ struct WebView: NSViewRepresentable {
     }
 
     private static let renderedTemplate: String = {
-        let bundle = Bundle.main
+        let bundle = Bundle(for: Coordinator.self)
         guard let folder = bundle.url(forResource: "Resources", withExtension: nil),
               let templateData = try? Data(contentsOf: folder.appendingPathComponent("template.html")),
               var html = String(data: templateData, encoding: .utf8)
