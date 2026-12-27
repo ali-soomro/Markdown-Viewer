@@ -21,7 +21,7 @@ struct WebView: NSViewRepresentable {
 
         let html = Self.renderedTemplate.replacingOccurrences(of: Self.noncePlaceholder, with: UUID().uuidString)
         let base = baseDirectory ?? Bundle.main.bundleURL
-        webView.loadHTMLString(html, baseURL: base)
+        context.coordinator.templateNavigation = webView.loadHTMLString(html, baseURL: base)
         return webView
     }
 
@@ -74,8 +74,14 @@ struct WebView: NSViewRepresentable {
         weak var webView: WKWebView?
         var bridgeReady = false
         var pendingMarkdown: String?
+        /// The load of the app's own template, the only one that may ever fill the page.
+        var templateNavigation: WKNavigation?
+        private var templateLoadAllowed = false
+        /// Called for navigations that were refused and are not clicked links.
+        var didRefuseNavigation: ((URL) -> Void)?
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard navigation === templateNavigation else { return }
             bridgeReady = true
             flush()
         }
@@ -101,7 +107,14 @@ struct WebView: NSViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(.allow)
+            // Another page would run without the template's content security policy.
+            if !templateLoadAllowed {
+                templateLoadAllowed = true
+                decisionHandler(.allow)
+                return
+            }
+            if let url = navigationAction.request.url { didRefuseNavigation?(url) }
+            decisionHandler(.cancel)
         }
     }
 }
