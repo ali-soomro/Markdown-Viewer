@@ -2,6 +2,8 @@
 <html>
 <head>
   <meta charset="utf-8">
+  <!-- Only the app's own scripts may run. WebView.swift fills in a new nonce for every page. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__CSP_NONCE__'; style-src 'unsafe-inline'; img-src http: https: file: data: blob:; font-src data:; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="stylesheet" href="github-markdown.css">
   <link rel="stylesheet" href="highlight-github.css" media="(prefers-color-scheme: light)">

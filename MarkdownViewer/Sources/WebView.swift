@@ -19,7 +19,7 @@ struct WebView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
 
-        let html = Self.renderedTemplate
+        let html = Self.renderedTemplate.replacingOccurrences(of: Self.noncePlaceholder, with: UUID().uuidString)
         let base = baseDirectory ?? Bundle.main.bundleURL
         webView.loadHTMLString(html, baseURL: base)
         return webView
@@ -31,6 +31,8 @@ struct WebView: NSViewRepresentable {
             context.coordinator.flush()
         }
     }
+
+    private static let noncePlaceholder = "__CSP_NONCE__"
 
     private static let renderedTemplate: String = {
         let bundle = Bundle(for: Coordinator.self)
@@ -49,7 +51,7 @@ struct WebView: NSViewRepresentable {
         for s in scripts {
             html = html.replacingOccurrences(
                 of: "<script src=\"\(s)\"></script>",
-                with: "<script>\n\(read(s))\n</script>"
+                with: "<script nonce=\"\(noncePlaceholder)\">\n\(read(s))\n</script>"
             )
         }
 
