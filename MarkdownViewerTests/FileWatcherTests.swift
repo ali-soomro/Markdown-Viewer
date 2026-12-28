@@ -89,8 +89,12 @@ final class FileWatcherTests: XCTestCase {
             var hasGoneOn = false, taken: [String] = []
             defer { answer.signal() }
             func wait(at name: String) {
-                lock.withLock { taken.append(name) }
-                guard name == step else { return }
+                let looks = lock.withLock {
+                    taken.append(name)
+                    return taken.filter { $0 == "look" }.count
+                }
+                // Only the second look finds that the file stays the same, and the next step would follow.
+                guard name == step, step != "look" || looks == 2 else { return }
                 isStuck.fulfill()
                 _ = answer.wait(timeout: .now() + 40)
                 lock.withLock { hasGoneOn = true }
@@ -113,8 +117,12 @@ final class FileWatcherTests: XCTestCase {
                 wait(at: "decode")
                 return "late"
             }
+            watcher.steps.isSame = { _, _ in
+                wait(at: "compare")
+                return false
+            }
             var seen: [String] = []
-            watcher.start(url: file) { seen.append($0) }
+            watcher.start(url: file, shown: "before") { seen.append($0) }
             await fulfillment(of: [isStuck], timeout: 20)
             let stuck = try XCTUnwrap(watcher.watch)
             watcher.steps = FileWatcher.Steps()
