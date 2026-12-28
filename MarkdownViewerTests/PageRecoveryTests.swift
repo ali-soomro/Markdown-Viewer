@@ -2,6 +2,15 @@ import SwiftUI
 import WebKit
 import XCTest
 
+private final class CountingRecovery: PageRecovery {
+    private(set) var ends = 0
+
+    override func processEnded(of page: WebView.Coordinator) {
+        super.processEnded(of: page)
+        ends += 1
+    }
+}
+
 /// The document gets a new page when it moves to another folder, and when WebKit's process for the page ends.
 @MainActor
 final class PageRecoveryTests: XCTestCase {
@@ -10,7 +19,7 @@ final class PageRecoveryTests: XCTestCase {
     private var new: URL { root.appendingPathComponent("new", isDirectory: true) }
 
     private let start = ContinuousClock.now
-    private var document = MarkdownDocument(), last = "start"
+    private var document = MarkdownDocument(), recovery = CountingRecovery(), last = "start"
 
     override func setUpWithError() throws {
         for (folder, width) in [(old, 10), (new, 20)] {
@@ -80,17 +89,9 @@ final class PageRecoveryTests: XCTestCase {
                 try await endProcess(of: page)
                 try await waitUntilShown(last, from: old, on: page)
             }
-            let webView = try page.webView, coordinator = try page.coordinator, processEnded = coordinator.processEnded
-            let isCounted = expectation(description: "The app has decided what to do")
-            coordinator.processEnded = {
-                processEnded()
-                isCounted.fulfill()
-            }
-            try killProcess(of: page)
-            await fulfillment(of: [isCounted], timeout: 30)
-            try await Task.sleep(nanoseconds: 500_000_000)
+            let webView = try page.webView
+            try await endProcess(of: page, bringsNewPage: false)
             XCTAssertIdentical(try page.webView, webView)
-            XCTAssertEqual(try processID(of: page), 0, "It should not be tried a fourth time")
             update(page, to: text, in: old)
             last = text
             try await waitUntilShown(text, from: old, on: page)
@@ -102,7 +103,7 @@ final class PageRecoveryTests: XCTestCase {
         for (count, folders) in [(3, [new]), (3, [new, old]), (4, [new])] {
             let page = open("text", in: old)
             try await waitUntilShown("text", from: old, on: page)
-            for end in 1...count { try await reportEnd(of: page, bringsNewPage: end < 4) }
+            for end in 1...count { try await endProcess(of: page, bringsNewPage: end < 4) }
             for folder in folders {
                 update(page, to: "text", in: folder)
                 try await waitUntilShown("text", from: folder, on: page)
@@ -114,7 +115,7 @@ final class PageRecoveryTests: XCTestCase {
     func testAfterTooManyEndsOneEditMakesANewPageAndTheNextKeepsIt() async throws {
         let page = open("text", in: old)
         try await waitUntilShown("text", from: old, on: page)
-        for end in 1...4 { try await reportEnd(of: page, bringsNewPage: end < 4) }
+        for end in 1...4 { try await endProcess(of: page, bringsNewPage: end < 4) }
         let empty = try page.webView
         update(page, to: "after", in: old)
         try await waitUntilShown("after", from: old, on: page)
@@ -129,7 +130,7 @@ final class PageRecoveryTests: XCTestCase {
     func testAnEditThatIsUndoneAtOnceBringsTheDocumentBackToo() async throws {
         let page = open("text", in: old)
         try await waitUntilShown("text", from: old, on: page)
-        for end in 1...4 { try await reportEnd(of: page, bringsNewPage: end < 4) }
+        for end in 1...4 { try await endProcess(of: page, bringsNewPage: end < 4) }
         let empty = try page.webView
         for text in ["other", "text"] { document.text = markdown(text) }
         for _ in 0..<1500 where (try? page.webView) ?? empty === empty { try await Task.sleep(nanoseconds: 20_000_000) }
@@ -137,54 +138,70 @@ final class PageRecoveryTests: XCTestCase {
         try await waitUntilShown("text", from: old, on: page)
     }
 
-    /// SwiftUI tells the view about the edit a moment later. It may also have made another object for the same document.
+    /// SwiftUI tells the view about the edit a moment later. It may also have made another object for the document before.
     func testAnEndRightAfterAnEditCountsForTheNewText() async throws {
         for isOtherObject in [false, true] {
             let page = open("before", in: old)
             try await waitUntilShown("before", from: old, on: page)
-            for _ in 1...3 { try await reportEnd(of: page, bringsNewPage: true) }
             if isOtherObject {
                 let webView = try page.webView
                 document = MarkdownDocument()
-                update(page, to: "before", in: old)
-                try await Task.sleep(nanoseconds: 200_000_000)
+                update(page, to: "other", in: old)
+                for _ in 0..<1500 where recovery.text != document.text { try await Task.sleep(nanoseconds: 20_000_000) }
+                XCTAssertEqual(recovery.text, document.text)
                 XCTAssertIdentical(try page.webView, webView)
             }
+            for _ in 1...3 { try await reportEnd(of: page, bringsNewPage: true) }
             document.text = markdown("after")
             for end in 1...4 { try await reportEnd(of: page, bringsNewPage: end < 4) }
         }
     }
 
-    func testAnOldPageDoesNotReplaceTheNewOne() async throws {
-        let page = open("text", in: old)
-        try await waitUntilShown("text", from: old, on: page)
-        let oldView = try page.webView, oldCoordinator = try page.coordinator
-        update(page, to: "text", in: new)
-        try await waitUntilShown("text", from: new, on: page)
-        XCTAssertNotIdentical(try page.webView, oldView)
-        oldCoordinator.processEnded = { XCTFail("The old page does not matter any more") }
-        oldCoordinator.webViewWebContentProcessDidTerminate(oldView)
+    /// The page stays, but nothing in it may hold on to the old text.
+    func testThePageLetsGoOfADocumentThatWasReplaced() async throws {
+        let page = open("before", in: old)
+        try await waitUntilShown("before", from: old, on: page)
+        weak var previous: MarkdownDocument?
+        previous = document
+        document = MarkdownDocument()
+        update(page, to: "after", in: old)
+        try await waitUntilShown("after", from: old, on: page)
+        for _ in 0..<500 where previous != nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNil(previous)
+    }
+
+    func testAPageThatIsGoneDoesNotAskForANewOne() async throws {
+        let host = PageHost(WebView(markdown: "text", baseDirectory: nil, recovery: recovery))
+        let webView = try host.webView, coordinator = try host.coordinator
+        coordinator.webViewWebContentProcessDidTerminate(webView)
+        XCTAssertEqual(recovery.pages, 1)
+        host.update(EmptyView())
+        for _ in 0..<1500 where coordinator.recovery != nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        coordinator.webViewWebContentProcessDidTerminate(webView)
+        XCTAssertEqual(recovery.pages, 1)
     }
 
     /// SwiftUI makes the new page before it lets go of the old one.
-    func testOnlyTheNewestPageReportsItsEnd() async throws {
-        let newest = WebView.NewestPage()
-        var ended: [Int] = [], coordinators: [WebView.Coordinator] = []
+    func testOnlyTheNewestPageAsksForANewOne() async throws {
+        var coordinators: [WebView.Coordinator] = []
         func pages(_ count: Int) -> some View {
-            ForEach(0..<count, id: \.self) { number in
-                WebView(markdown: "text", baseDirectory: nil, newCoordinator: {
-                    coordinators.append(WebView.Coordinator())
-                    return coordinators.last!
-                }, newest: newest, processEnded: { ended.append(number) })
+            VStack {
+                ForEach(0..<count, id: \.self) { _ in
+                    WebView(markdown: "text", baseDirectory: nil, newCoordinator: {
+                        coordinators.append(WebView.Coordinator())
+                        return coordinators.last!
+                    }, recovery: self.recovery)
+                }
             }
         }
-        let host = PageHost(VStack { pages(1) })
-        for (count, expected) in [(1, [0]), (2, [0, 1])] {
-            host.update(VStack { pages(count) })
-            for _ in 0..<1500 where coordinators.count < count || coordinators.last?.webView?.window == nil { try await Task.sleep(nanoseconds: 20_000_000) }
-            for coordinator in coordinators { coordinator.webViewWebContentProcessDidTerminate(try XCTUnwrap(coordinator.webView)) }
-            XCTAssertEqual(ended, expected)
+        let host = PageHost(pages(1))
+        host.update(pages(2))
+        for _ in 0..<1500 where coordinators.count < 2 || coordinators.last?.webView?.window == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        for (coordinator, pages) in zip(coordinators, [0, 1]) {
+            coordinator.webViewWebContentProcessDidTerminate(try XCTUnwrap(coordinator.webView))
+            XCTAssertEqual(recovery.pages, pages)
         }
+        XCTAssertEqual(recovery.ends, 2)
     }
 
     func testThePageTakesTheKeyboardOnlyWhenNothingElseHasIt() async throws {
@@ -211,24 +228,27 @@ final class PageRecoveryTests: XCTestCase {
     }
 
     func testOnlyTheLastMinuteCounts() {
-        let start = ContinuousClock.now
-        var ends = ProcessEnds()
-        ends.show("text")
+        var time = start
+        let recovery = PageRecovery(now: { time }), page = WebView.Coordinator()
+        recovery.newestPage = page
+        recovery.show("text")
         for (second, pages) in [(0, 1), (30, 2), (59, 3), (61, 4), (62, 4), (200, 4)] {
-            ends.add(at: start + .seconds(second))
-            ends.show("text") // the same, so it does not matter
-            XCTAssertEqual(ends.pages, pages, "\(second)")
+            time = start + .seconds(second)
+            recovery.processEnded(of: page)
+            recovery.show("text") // the same, so it does not matter
+            XCTAssertEqual(recovery.pages, pages, "\(second)")
         }
-        ends.show("edited") // Only this ends the wait after too many.
-        XCTAssertEqual(ends.pages, 5)
-        ends.add(at: start + .seconds(201))
-        XCTAssertEqual(ends.pages, 6)
+        recovery.show("edited") // Only this ends the wait after too many.
+        XCTAssertEqual(recovery.pages, 5)
+        recovery.processEnded(of: page)
+        XCTAssertEqual(recovery.pages, 6)
     }
 
     private func markdown(_ text: String) -> String { "[\(text)](other.md) ![](a.png)" }
 
     private func open(_ text: String, in folder: URL) -> PageHost {
         document.text = markdown(text)
+        recovery = CountingRecovery(now: { [start] in start })
         return PageHost(content(in: folder, name: "a.md"))
     }
 
@@ -238,9 +258,7 @@ final class PageRecoveryTests: XCTestCase {
     }
 
     private func content(in folder: URL, name: String) -> ContentView {
-        var content = ContentView(document: document, fileURL: folder.appendingPathComponent(name))
-        content.now = { [start] in start }
-        return content
+        ContentView(document: document, fileURL: folder.appendingPathComponent(name), recovery: self.recovery)
     }
 
     private func processID(of page: PageHost) throws -> Int32 {
@@ -254,20 +272,32 @@ final class PageRecoveryTests: XCTestCase {
     }
 
     /// Kills it as soon as there is one, and waits for the new page.
-    private func endProcess(of page: PageHost) async throws {
-        let webView = try page.webView
+    private func endProcess(of page: PageHost, bringsNewPage: Bool = true, line: UInt = #line) async throws {
         for _ in 0..<1500 where try processID(of: page) == 0 { try await Task.sleep(nanoseconds: 20_000_000) }
-        try killProcess(of: page)
-        for _ in 0..<1500 where (try? page.webView) ?? webView === webView { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertNotIdentical(try page.webView, webView, "There should be a new page")
+        let ends = recovery.ends
+        try await expectNewPage(bringsNewPage, on: page, line: line) {
+            try killProcess(of: page)
+            for _ in 0..<1500 where recovery.ends == ends { try await Task.sleep(nanoseconds: 20_000_000) }
+            XCTAssertEqual(recovery.ends, ends + 1, line: line)
+        }
+        if !bringsNewPage { XCTAssertEqual(try processID(of: page), 0, line: line) }
     }
 
-    /// Only says that the process has ended, as WebKit does. The page is not needed for the count.
+    /// Only says that the process has ended, as WebKit does.
     private func reportEnd(of page: PageHost, bringsNewPage: Bool, line: UInt = #line) async throws {
-        let webView = try page.webView
-        try page.coordinator.webViewWebContentProcessDidTerminate(webView)
-        for _ in 0..<(bringsNewPage ? 1500 : 25) where (try? page.webView) ?? webView === webView { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertEqual(try page.webView !== webView, bringsNewPage, "There is a new page", line: line)
+        try await expectNewPage(bringsNewPage, on: page, line: line) {
+            try page.coordinator.webViewWebContentProcessDidTerminate(page.webView)
+        }
+    }
+
+    /// The decision is made at once, and SwiftUI makes the new page later.
+    private func expectNewPage(_ isExpected: Bool, on page: PageHost, line: UInt, after end: () async throws -> Void) async throws {
+        let webView = try page.webView, pages = recovery.pages
+        try await end()
+        XCTAssertEqual(recovery.pages, isExpected ? pages + 1 : pages, line: line)
+        guard isExpected else { return }
+        for _ in 0..<1500 where (try? page.webView) ?? webView === webView { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNotIdentical(try page.webView, webView, line: line)
     }
 
     private func assertThatAnArrowKeyScrolls(_ page: PageHost, line: UInt = #line) async throws {

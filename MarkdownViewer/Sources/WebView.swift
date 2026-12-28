@@ -7,10 +7,7 @@ struct WebView: NSViewRepresentable, Equatable {
     let baseDirectory: URL?
     /// Tests use one that takes notes from the first moment on.
     var newCoordinator: () -> Coordinator = { Coordinator() }
-    /// The one whose process matters. SwiftUI makes a new page before it lets go of the old one.
-    final class NewestPage { fileprivate weak var coordinator: Coordinator? }
-    var newest = NewestPage()
-    var processEnded: () -> Void = {}
+    var recovery: PageRecovery?
 
     /// SwiftUI skips an update that compares equal, and strings do even if they spell é differently.
     static func == (old: WebView, new: WebView) -> Bool {
@@ -32,13 +29,14 @@ struct WebView: NSViewRepresentable, Equatable {
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
-        context.coordinator.processEnded = processEnded
-        context.coordinator.newest = newest
-        newest.coordinator = context.coordinator
+        context.coordinator.recovery = recovery
+        recovery?.newestPage = context.coordinator
 
         context.coordinator.loadTemplate(for: folder)
         return webView
     }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.recovery = nil }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.pendingMarkdown = markdown
@@ -102,8 +100,7 @@ struct WebView: NSViewRepresentable, Equatable {
         var bridgeReady = false
         var pendingMarkdown: String?
         var workspace = NSWorkspace.shared
-        var newest: NewestPage?
-        var processEnded: () -> Void = {}
+        var recovery: PageRecovery?
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
         /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
@@ -123,7 +120,7 @@ struct WebView: NSViewRepresentable, Equatable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            if newest?.coordinator === self { processEnded() }
+            recovery?.processEnded(of: self)
         }
 
         func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
