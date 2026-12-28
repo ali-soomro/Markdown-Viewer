@@ -163,7 +163,8 @@ final class PageRecoveryTests: XCTestCase {
             let page = open("text", in: old)
             try await waitUntilShown("text", from: old, on: page)
             for end in 1...count { try await endProcess(of: page, bringsNewPage: end < 4) }
-            for folder in folders {
+            for (index, folder) in folders.enumerated() {
+                if index > 0 { for _ in 1...3 { try await reportEnd(of: page, bringsNewPage: true) } }
                 update(page, to: "text", in: folder)
                 try await waitUntilShown("text", from: folder, on: page)
             }
@@ -202,6 +203,7 @@ final class PageRecoveryTests: XCTestCase {
         for isOtherObject in [false, true] {
             let page = open("before", in: old)
             try await waitUntilShown("before", from: old, on: page)
+            for _ in 1...3 { try await reportEnd(of: page, bringsNewPage: true) }
             if isOtherObject {
                 let webView = try page.webView
                 weak var previous: MarkdownDocument?
@@ -212,7 +214,6 @@ final class PageRecoveryTests: XCTestCase {
                 XCTAssertNil(previous, "The view should have the new object")
                 XCTAssertIdentical(try page.webView, webView)
             }
-            for _ in 1...3 { try await reportEnd(of: page, bringsNewPage: true) }
             document.text = markdown("after")
             for end in 1...4 {
                 try await reportEnd(of: page, bringsNewPage: end < 4)
@@ -369,6 +370,10 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertFalse(menu.wasClosed)
         try await reportEnd(of: page, bringsNewPage: false)
         XCTAssertTrue(menu.wasClosed)
+        let late = NSMenu()
+        late.addItem(withTitle: "Open Link", action: nil, keyEquivalent: "")
+        try page.webView.willOpenMenu(late, with: rightClick())
+        XCTAssertEqual(late.items.count, 0, "macOS does not show an empty menu")
     }
 
     private func rightClick() throws -> NSEvent {

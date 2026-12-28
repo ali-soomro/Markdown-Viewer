@@ -135,7 +135,7 @@ struct WebView: NSViewRepresentable, Equatable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            (webView as? PageView)?.closeMenu()
+            (webView as? PageView)?.hasEnded = true
             if !isRetired { recovery?.processEnded() }
         }
 
@@ -185,15 +185,14 @@ struct WebView: NSViewRepresentable, Equatable {
 
 private final class PageView: WKWebView {
     private var keyboard: NSKeyValueObservation?
+    /// The menu would stay on the screen, even without the page.
     private weak var openMenu: NSMenu?
-
-    /// It would stay on the screen, even without the page.
-    func closeMenu() { openMenu?.cancelTracking() }
+    var hasEnded = false { didSet { openMenu?.cancelTracking() } }
 
     /// Takes the keyboard whenever nothing else in the window has it, for example when the page before this one is gone.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { closeMenu() }
+        if window == nil { openMenu?.cancelTracking() }
         keyboard = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
             DispatchQueue.main.async { // Something else may be about to get it.
                 guard let self, let window = self.window, window.firstResponder === window else { return }
@@ -212,7 +211,7 @@ private final class PageView: WKWebView {
     /// The page can only be loaded once, so do not offer to reload it.
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
-        menu.items.removeAll { window == nil || $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
+        menu.items.removeAll { hasEnded || window == nil || $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
         openMenu = menu
     }
 
