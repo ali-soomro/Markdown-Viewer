@@ -10,7 +10,10 @@
   <link rel="stylesheet" href="highlight-github-dark.css" media="(prefers-color-scheme: dark)">
   <style>
     :root { color-scheme: light dark; }
-    html, body { margin: 0; padding: 0; background: var(--color-canvas-default, #fff); }
+    html, body { margin: 0; padding: 0; }
+    /* github-markdown.css defines its colours on .markdown-body only, so <html> needs its own. */
+    html { background: #ffffff; }
+    @media (prefers-color-scheme: dark) { html { background: #0d1117; } }
     body.markdown-body { box-sizing: border-box; max-width: 1012px; margin: 0 auto; padding: 32px 44px; }
     @media (max-width: 767px) { body.markdown-body { padding: 16px; } }
     .mermaid { background: transparent; text-align: center; margin: 16px 0; }
