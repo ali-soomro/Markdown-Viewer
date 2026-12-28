@@ -113,27 +113,4 @@ private final class PageView: WKWebView {
     /// Typing in a field on the page would otherwise add undo steps to the document, which mark it as edited, and
     /// closing it would then try to save it.
     override var undoManager: UndoManager? { nil }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        // AppKit lists a document before it makes the window.
-        NSDocumentController.shared.documents.forEach { $0.refuseToSave() }
-    }
-}
-
-private extension NSDocument {
-    /// The error from `MarkdownDocument` is not enough: when a save replaces a file, AppKit can delete that file before
-    /// it asks for the new contents. Every save to a place that the user picks goes through this method, also the one
-    /// that closing an unsaved copy offers, so replace it in the class that SwiftUI uses for documents.
-    func refuseToSave() {
-        guard let refusal = class_getInstanceMethod(NSDocument.self, #selector(refuse(_:ofType:for:completionHandler:)))
-        else { return }
-        class_replaceMethod(type(of: self), #selector(save(to:ofType:for:completionHandler:)),
-                            method_getImplementation(refusal), method_getTypeEncoding(refusal))
-    }
-
-    @objc func refuse(_ url: URL, ofType typeName: String, for saveOperation: SaveOperationType,
-                      completionHandler: @escaping (Error?) -> Void) {
-        completionHandler(CocoaError(.fileWriteNoPermission))
-    }
 }

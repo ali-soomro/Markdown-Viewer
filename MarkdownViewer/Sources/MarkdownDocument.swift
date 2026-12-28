@@ -40,6 +40,22 @@ final class MarkdownDocument: ReferenceFileDocument {
     }
 }
 
+extension NSDocument {
+    /// The error from `MarkdownDocument` is not enough: when a save replaces a file, AppKit can delete that file before
+    /// it asks for the new contents. Every save to a place that the user picks goes through this method, also the one
+    /// that closing an unsaved copy offers. SwiftUI makes the documents, so replace the method for all of them.
+    static func refuseEverySave() {
+        guard let refusal = class_getInstanceMethod(self, #selector(refuse(_:ofType:for:completionHandler:))) else { return }
+        class_replaceMethod(NSDocument.self, #selector(save(to:ofType:for:completionHandler:)),
+                            method_getImplementation(refusal), method_getTypeEncoding(refusal))
+    }
+
+    @objc private func refuse(_ url: URL, ofType typeName: String, for saveOperation: SaveOperationType,
+                              completionHandler: @escaping (Error?) -> Void) {
+        completionHandler(CocoaError(.fileWriteNoPermission))
+    }
+}
+
 extension String {
     /// Unlike `==`, tells é from e with a combining accent. As link targets the two name different files.
     func hasSameScalars(as other: String) -> Bool { utf8.elementsEqual(other.utf8) }

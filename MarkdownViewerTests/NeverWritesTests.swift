@@ -14,46 +14,43 @@ final class NeverWritesTests: XCTestCase {
         }
     }
 
-    /// Notes saves instead of making them.
+    /// Would save if it could.
     private class Document: NSDocument {
-        static var saves = 0
-
-        override func save(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType,
-                           completionHandler: @escaping (Error?) -> Void) {
-            Self.saves += 1
-            completionHandler(nil)
-        }
+        override func data(ofType typeName: String) throws -> Data { Data("new".utf8) }
     }
 
-    func testDocumentOfAPageRefusesEverySave() async throws {
-        // The refusal replaces this in the class, so put it back for the next run in the same process.
-        let save = #selector(NSDocument.save(to:ofType:for:completionHandler:))
-        let original = try XCTUnwrap(class_getMethodImplementation(Document.self, save))
-        defer { class_replaceMethod(Document.self, save, original, nil) }
-        Document.saves = 0
+    func testEverySaveIsRefusedBeforeItTouchesAFile() throws {
+        let save = try XCTUnwrap(class_getInstanceMethod(NSDocument.self, #selector(NSDocument.save(to:ofType:for:completionHandler:))))
+        let original = method_getImplementation(save)
+        defer { method_setImplementation(save, original) }
+        NSDocument.refuseEverySave()
 
-        let document: NSDocument = Document()
-        NSDocumentController.shared.addDocument(document)
-        defer { NSDocumentController.shared.removeDocument(document) }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: WebView(markdown: "text", baseDirectory: nil))
-        window.contentView?.layoutSubtreeIfNeeded()
-        // SwiftUI may add the web view later.
-        for _ in 0..<500 where class_getMethodImplementation(Document.self, save) == original {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("old".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let before = try FileManager.default.attributesOfItem(atPath: file.path) as NSDictionary
         let operations: [NSDocument.SaveOperationType] = [
             .saveOperation, .saveAsOperation, .saveToOperation,
             .autosaveInPlaceOperation, .autosaveElsewhereOperation, .autosaveAsOperation,
         ]
         for operation in operations {
             var errors: [Error?] = []
-            document.save(to: URL(fileURLWithPath: "/dev/null"), ofType: "", for: operation) { errors.append($0) }
+            Document().save(to: file, ofType: "public.plain-text", for: operation) { errors.append($0) }
             XCTAssertEqual(errors.map { ($0 as? CocoaError)?.code }, [.fileWriteNoPermission])
         }
-        XCTAssertEqual(Document.saves, 0)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path) as NSDictionary, before)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "old")
+    }
+
+    /// The app refuses saves for all documents at once, so SwiftUI's own must not have another way to save.
+    func testTheDocumentsOfSwiftUISaveLikeAllOthers() throws {
+        let save = #selector(NSDocument.save(to:ofType:for:completionHandler:))
+        let ofAll = class_getMethodImplementation(NSDocument.self, save)
+        for name in ["SwiftUI.PlatformDocument", "SwiftUI.FileWrapperPlatformDocument"] {
+            let type: AnyClass = try XCTUnwrap(NSClassFromString(name), "SwiftUI has other documents now, so check how they save")
+            XCTAssertTrue(type.isSubclass(of: NSDocument.self))
+            XCTAssertEqual(class_getMethodImplementation(type, save), ofAll)
+        }
     }
 
     /// The window's undo manager is the document's, and an undo step there marks the document as edited.
