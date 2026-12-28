@@ -25,7 +25,8 @@ final class NeverWritesTests: XCTestCase {
 
     func testOnlyTheWindowOfAPageRefusesSaveAndSaveAs() async throws {
         let page = PageHost(markdown: "text")
-        try await page.wait(until: "true")
+        // SwiftUI may add the web view later.
+        for _ in 0..<500 where (try? page.webView) == nil { try await Task.sleep(nanoseconds: 10_000_000) }
         let window = Window(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView?.addSubview(try page.webView)
