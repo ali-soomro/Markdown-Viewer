@@ -189,8 +189,11 @@ final class ScriptInjectionTests: XCTestCase {
     func testNothingCanBeDroppedOnThePage() async throws {
         for isLoaded in [false, true] {
             let coordinator = RecordingCoordinator()
+            coordinator.holdsTemplate = !isLoaded
             let page = PageHost(WebView(markdown: "text", baseDirectory: nil, newCoordinator: { coordinator }))
-            if isLoaded {
+            if !isLoaded {
+                for _ in 0..<1500 where coordinator.heldTemplate == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+            } else {
                 try await page.wait(until: "document.querySelector('#content p')", timeout: 30)
                 try await page.settle()
                 try await page.evaluate("""
@@ -207,11 +210,13 @@ final class ScriptInjectionTests: XCTestCase {
                 XCTAssertFalse(webView.performDragOperation(drag))
                 webView.draggingExited(drag)
                 XCTAssertEqual(drag.numberOfValidItemsForDrop, 3, "The drag goes on elsewhere")
-                guard isLoaded else { continue }
                 try await Task.sleep(nanoseconds: 500_000_000)
+                guard isLoaded else { continue }
                 let value = try await page.evaluate("document.querySelector('textarea').value") as? String
                 XCTAssertEqual(value, "")
             }
+            XCTAssertEqual(coordinator.decisions.count, isLoaded ? 1 : 0)
+            coordinator.releaseTemplate()
             try await page.wait(until: "document.querySelector('#content \(isLoaded ? "textarea" : "p")')", timeout: 30)
             try await page.settle()
             XCTAssertEqual(coordinator.decisions.map(\.policy), [.allow])
@@ -251,11 +256,14 @@ final class ScriptInjectionTests: XCTestCase {
         XCTAssertEqual(answer("file:///tmp/b/"), .cancel)
     }
 
-    /// WebKit leaves out this name for the computer itself.
-    func testThePageOpensIfTheAddressNamesThisComputer() async throws {
-        for host in ["localhost", "LocalHost", "%6cocalhost"] {
-            let page = PageHost(markdown: "[start](other.md)", baseDirectory: URL(string: "file://\(host)/tmp/a/"))
-            try await page.wait(until: "document.querySelector('#content a')?.href === 'file:///tmp/a/other.md'", timeout: 30)
+    /// WebKit writes some addresses in another way before it asks the app about them.
+    func testThePageOpensHoweverTheAddressOfTheFolderIsWritten() async throws {
+        for address in ["file://localhost/tmp/a/", "file://%6cocalhost/tmp/a/", "file:///tmp/%2E/a/", "file:///tmp/b/%2e%2E/a/", "FILE:/tmp/a/",
+                        "file://SERVER/tmp/a/", "file://user@server/tmp/a/"] {
+            let page = PageHost(markdown: "[start](other.md)", baseDirectory: URL(string: address))
+            try await page.wait(until: "document.querySelector('#content a')?.textContent === 'start'", timeout: 30)
+            let link = try await page.evaluate("document.querySelector('#content a').href") as? String
+            XCTAssertEqual(link, address.contains("user") ? "other.md" : "file:///tmp/a/other.md", address) // WebKit cannot use that one
         }
     }
 

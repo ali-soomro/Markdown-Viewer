@@ -100,9 +100,9 @@ struct WebView: NSViewRepresentable, Equatable {
 
         /// Paths in the document start at its folder.
         func loadTemplate(for folder: URL) {
-            // WebKit leaves out the name "localhost", and the address has to come back as it was.
-            expectedTemplate = folder.host() == nil ? folder : URL(fileURLWithPath: folder.path, isDirectory: true)
-            templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: expectedTemplate)
+            templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: folder)
+            // WebKit can write the address in another way, for example without "..", and will ask about that.
+            expectedTemplate = webView?.url ?? folder
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -132,9 +132,9 @@ struct WebView: NSViewRepresentable, Equatable {
                 decisionHandler(.cancel)
                 return
             }
-            // Any other page would run without the template's content security policy. WebKit leaves out "..".
+            // Any other page would run without the template's content security policy.
             let isAllowed = expectedTemplate != nil && navigationAction.targetFrame?.isMainFrame == true
-                && navigationAction.request.url?.standardized == expectedTemplate?.standardized
+                && navigationAction.request.url == expectedTemplate
             if isAllowed { expectedTemplate = nil }
             decisionHandler(isAllowed ? .allow : .cancel)
         }

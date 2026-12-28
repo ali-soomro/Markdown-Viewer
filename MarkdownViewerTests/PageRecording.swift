@@ -100,7 +100,16 @@ final class RecordingCoordinator: WebView.Coordinator {
         }
     }
 
+    /// Set this to load the template only at `releaseTemplate`.
+    var holdsTemplate = false
+    private(set) var heldTemplate: URL?
+
+    func releaseTemplate() {
+        if let heldTemplate { super.loadTemplate(for: heldTemplate) }
+    }
+
     override func loadTemplate(for folder: URL) {
+        if holdsTemplate { return heldTemplate = folder }
         guard let competitor else { return super.loadTemplate(for: folder) }
         webView?.load(URLRequest(url: competitor))
         Task {
