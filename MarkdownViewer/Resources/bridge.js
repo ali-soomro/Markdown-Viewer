@@ -165,14 +165,24 @@
   }
 
   let endlessDiagramsRefused = null;
-  let diagramCount = 0; // over all renders, because one can start before the last one is done
+  // Mermaid draws one diagram after the other. They wait here and not there, so that outdated ones can be left out.
+  let lastDrawing = Promise.resolve();
+  function inTurn(draw) {
+    const drawing = lastDrawing.then(draw);
+    lastDrawing = drawing.catch(() => {});
+    return drawing;
+  }
+
+  // Over all renders, because one can start before the last one is done. The ids have a capital letter, unlike those of
+  // headings, because Mermaid looks for them in the whole page.
+  let diagramCount = 0;
   async function renderMermaid(root) {
     if (!window.mermaid) return keepInPlace(null);
     if (!mermaidInitialized) ensureMermaid();
     const blocks = root.querySelectorAll('pre.mermaid-src');
     for (const block of blocks) {
       const src = block.textContent;
-      const id = 'mermaid-' + (++diagramCount) + '-' + Math.floor(performance.now());
+      const id = 'Mermaid-' + (++diagramCount) + '-' + Math.floor(performance.now());
       const container = document.createElement('div');
       container.className = 'mermaid';
       // Mermaid draws here and waits for all pictures in the diagram. Nobody sees it, so no key should lead to its links,
@@ -185,9 +195,9 @@
       document.body.append(drawing);
       try {
         await (endlessDiagramsRefused ??= refuseEndlessDiagrams());
-        if (!block.isConnected) return; // The document was rendered again, and Mermaid would draw that only after this.
-        const { svg } = await window.mermaid.render(id, src, drawing);
-        container.innerHTML = svg;
+        const diagram = await inTurn(() => block.isConnected && window.mermaid.render(id, src, drawing));
+        if (!diagram) return; // The document was rendered again.
+        container.innerHTML = diagram.svg;
       } catch (e) {
         // Mermaid can leave a graphic for measuring text or its element "cy" at the end of the page. It needs them only
         // within a single step, so another diagram does not miss them. The page itself has nothing but the document there.

@@ -352,6 +352,34 @@ final class ReadingPositionTests: XCTestCase {
         XCTAssertEqual(top ?? 0, 5, accuracy: 1.5)
     }
 
+    /// The second version is outdated before Mermaid has time for it. Its diagram could wait long for a picture. The heading has
+    /// the name of the place where Mermaid draws, which it looks for in the whole page.
+    func testOnlyTheNewestVersionIsDrawnNext() async throws {
+        let page = try await openPage()
+        try await holdDiagrams(page)
+        try await page.evaluate("""
+            performance.now = () => 1234;
+            var asked = [];
+            const hold = mermaid.render;
+            mermaid.render = (id, text, ...rest) => { asked.push([id, text.trim()]); return hold(id, text, ...rest); };
+            render('```mermaid\\nflowchart TD; A\\n```');
+            """)
+        try await page.wait(until: "held.length === 1", timeout: 60)
+        let id = try await page.evaluate("asked[0][0]") as? String ?? ""
+        try await page.evaluate("render('```mermaid\\nflowchart TD; B\\n```')")
+        try await waitForFrames(page)
+        try await page.evaluate("render(\(quoted("# d\(id)\n\n```mermaid\nflowchart TD; C\n```"))); held[0]()")
+        try await page.wait(until: "held.length === 2", timeout: 60)
+        try await page.evaluate("held[1]()")
+        try await waitUntilDrawn(page, count: 1)
+        let asked = try await page.evaluate("asked.map(([, text]) => text.at(-1))") as? [String]
+        XCTAssertEqual(asked, ["A", "C"])
+        let headings = try await page.evaluate("document.querySelectorAll('#content h1').length") as? Int
+        XCTAssertEqual(headings, 1)
+        let isSafe = try await page.evaluate("document.querySelector('#content h1').id !== 'd' + asked[0][0]") as? Bool
+        XCTAssertEqual(isSafe, true)
+    }
+
     /// Scroll bars that are always shown take space from the window.
     func testAScrollBarIsNotAPartOfTheWindow() async throws {
         let page = try await openPage()
