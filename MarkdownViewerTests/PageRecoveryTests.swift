@@ -11,9 +11,15 @@ private final class CountingRecovery: PageRecovery {
     }
 }
 
-/// Keeps a click, as if WebKit asked about it later.
-private final class ClickHolder: NSObject, WKNavigationDelegate {
-    private(set) var held: (action: WKNavigationAction, decide: (WKNavigationActionPolicy) -> Void)?
+/// Keeps a question by WebKit, so that a test can answer it later. WebKit insists on an answer.
+private final class QuestionHolder: NSObject, WKNavigationDelegate {
+    private var held: (action: WKNavigationAction, decide: (WKNavigationActionPolicy) -> Void)?
+    var isEmpty: Bool { held == nil }
+
+    func take() -> (action: WKNavigationAction, decide: (WKNavigationActionPolicy) -> Void)? {
+        defer { held = nil }
+        return held
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         held = (navigationAction, decisionHandler)
@@ -200,36 +206,43 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(recovery.pages, 1)
     }
 
-    /// SwiftUI makes the new page before it lets go of the old one. Here each has its own window, so that both stay.
-    func testAPageDoesNothingMoreOnceThereIsANewOne() async throws {
-        func open() async throws -> PageHost {
-            let host = PageHost(WebView(markdown: "[text](https://example.invalid/)", baseDirectory: old, recovery: recovery))
-            try await host.wait(until: "document.querySelector('#content a')", timeout: 60)
-            try await host.settle()
-            return host
+    /// SwiftUI makes the new page before it lets go of the old one.
+    func testAPageStopsAsSoonAsThereIsANewOne() async throws {
+        let page = PageHost(WebView(markdown: "[text](https://example.invalid/)", baseDirectory: old, recovery: recovery))
+        try await page.wait(until: "document.querySelector('#content a')", timeout: 60)
+        try await page.settle()
+        let webView = try page.webView, coordinator = try page.coordinator, window = try XCTUnwrap(webView.window)
+        for _ in 0..<500 where window.firstResponder !== webView { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertIdentical(window.firstResponder, webView)
+
+        // WebKit asks about a click, and an image is being opened.
+        let workspace = RecordingWorkspace(), clicks = QuestionHolder(), images = try XCTUnwrap(coordinator.images), openFile = images.openFile
+        let isOpening = expectation(description: "An image is being opened"), answer = DispatchSemaphore(value: 0)
+        defer {
+            clicks.take()?.decide(.cancel)
+            answer.signal()
         }
-        let page = try await open(), webView = try page.webView, coordinator = try page.coordinator, window = try XCTUnwrap(webView.window)
-        let workspace = RecordingWorkspace(), clicks = ClickHolder(), images = try XCTUnwrap(coordinator.images)
         coordinator.workspace = workspace
         webView.navigationDelegate = clicks
         try await page.evaluate("document.querySelector('#content a').click()")
-        let isOpening = expectation(description: "An image is being opened"), answer = DispatchSemaphore(value: 0), openFile = images.openFile
+        for _ in 0..<1500 where clicks.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        webView.navigationDelegate = coordinator
         images.openFile = {
-            isOpening.fulfill()
+            isOpening.fulfill() // fails if another image is opened
             _ = answer.wait(timeout: .now() + 60)
             return openFile($0)
         }
-        try await page.evaluate("window.late = new Image(); late.src = 'local-image:///?a.png'; 0")
+        try await page.evaluate("new Image().src = 'local-image:///?a.png'; 0")
         await fulfillment(of: [isOpening], timeout: 60)
-        for _ in 0..<1500 where clicks.held == nil { try await Task.sleep(nanoseconds: 20_000_000) }
-        webView.navigationDelegate = coordinator
         XCTAssertEqual(images.running.count, 1)
 
-        let newPage = try await open()
+        let newPage = WebView.Coordinator()
+        newPage.recovery = recovery
+        recovery.use(newPage, in: old)
         XCTAssertTrue(images.running.isEmpty, "Nobody needs the image any more")
-        try await page.evaluate("later = new Image(); later.src = 'local-image:///?a.png#later'; 0") // must not be opened
-        answer.signal()
-        let click = try XCTUnwrap(clicks.held)
+        XCTAssertIdentical(window.firstResponder, window)
+        XCTAssertFalse(window.makeFirstResponder(webView) && window.firstResponder === webView)
+        let click = try XCTUnwrap(clicks.take())
         coordinator.webView(webView, decidePolicyFor: click.action) {
             XCTAssertEqual($0, .cancel)
             click.decide($0)
@@ -237,23 +250,44 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(workspace.requests, [])
         coordinator.pendingMarkdown = "late"
         coordinator.webView(webView, didFinish: coordinator.templateNavigation)
-        let text = try await page.evaluate("document.querySelector('#content').textContent.trim()") as? String
-        XCTAssertEqual(text, "text")
-        XCTAssertTrue(window.makeFirstResponder(nil))
-        try await Task.sleep(nanoseconds: 500_000_000)
+        let text = try await page.evaluate("document.querySelector('#content').textContent") as? String
+        XCTAssertEqual(text, "", "This also ends drawings that are under way")
+        let result = try await webView.callAsyncJavaScript("""
+            return await new Promise(resolve => {
+              const image = new Image();
+              [image.onload, image.onerror] = [() => resolve('shown'), () => resolve('refused')];
+              image.src = 'local-image:///?a.png#late';
+              setTimeout(() => resolve('no answer'), 20000);
+            });
+            """, contentWorld: .page) as? String
+        XCTAssertEqual(result, "refused")
+        try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertIdentical(window.firstResponder, window)
-        XCTAssertTrue(images.running.isEmpty)
         coordinator.webViewWebContentProcessDidTerminate(webView)
         XCTAssertEqual(recovery.pages, 0)
-        try newPage.coordinator.webViewWebContentProcessDidTerminate(newPage.webView)
+        newPage.webViewWebContentProcessDidTerminate(webView)
         XCTAssertEqual(recovery.pages, 1)
+    }
+
+    func testAnOldPageDoesNotLoadItsTemplateLate() async throws {
+        let coordinator = WebView.Coordinator(), webView = WKWebView(), decisions = QuestionHolder()
+        webView.navigationDelegate = decisions
+        coordinator.webView = webView
+        coordinator.loadTemplate(for: old)
+        for _ in 0..<1500 where decisions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        let load = try XCTUnwrap(decisions.take())
+        coordinator.retire()
+        coordinator.webView(webView, decidePolicyFor: load.action) {
+            XCTAssertEqual($0, .cancel)
+            load.decide($0)
+        }
     }
 
     func testThePageTakesTheKeyboardOnlyWhenNothingElseHasIt() async throws {
         let field = NSTextField()
         let page = open("text", in: old)
         try await waitUntilShown("text", from: old, on: page)
-        let oldView = try page.webView, window = try XCTUnwrap(oldView.window), content = try XCTUnwrap(window.contentView)
+        let window = try XCTUnwrap(try page.webView.window), content = try XCTUnwrap(window.contentView)
         content.addSubview(field)
         XCTAssertTrue(window.makeFirstResponder(field))
         update(page, to: "text", in: new)
@@ -262,12 +296,7 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertNotNil(field.currentEditor(), "The field should still have the keyboard")
         XCTAssertIdentical(window.firstResponder, field.currentEditor())
 
-        // The old page goes only after the new one has looked who has the keyboard.
-        content.addSubview(oldView)
-        XCTAssertTrue(window.makeFirstResponder(oldView))
-        try await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertIdentical(window.firstResponder, oldView)
-        oldView.removeFromSuperview()
+        field.removeFromSuperview()
         for _ in 0..<500 where try window.firstResponder !== page.webView { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertIdentical(window.firstResponder, try page.webView)
     }

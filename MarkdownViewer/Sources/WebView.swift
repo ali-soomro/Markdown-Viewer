@@ -110,11 +110,15 @@ struct WebView: NSViewRepresentable, Equatable {
         /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
         private var expectedTemplate: URL?
 
-        /// When a new page takes the place of this one, or when the window lets go of it, it must not do anything more.
+        /// Called when a new page takes the place of this one, and when the window lets go of it.
         func retire() {
+            guard !isRetired else { return }
+            pendingMarkdown = "" // This also ends drawings that are under way.
+            if bridgeReady { flush() }
             isRetired = true
-            webView?.stopLoading()
             images?.stopAll()
+            webView?.stopLoading()
+            if let webView, let window = webView.window, window.firstResponder === webView { window.makeFirstResponder(nil) }
         }
 
         /// Paths in the document start at its folder.
@@ -150,8 +154,9 @@ struct WebView: NSViewRepresentable, Equatable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard !isRetired else { return decisionHandler(.cancel) }
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                if !isRetired { follow(url) }
+                follow(url)
                 decisionHandler(.cancel)
                 return
             }
@@ -179,14 +184,17 @@ struct WebView: NSViewRepresentable, Equatable {
 
 private final class PageView: WKWebView {
     private var keyboard: NSKeyValueObservation?
+    private var isRetired: Bool { (navigationDelegate as? WebView.Coordinator)?.isRetired == true }
+
+    override var acceptsFirstResponder: Bool { !isRetired && super.acceptsFirstResponder }
+    override func becomeFirstResponder() -> Bool { !isRetired && super.becomeFirstResponder() }
 
     /// Takes the keyboard whenever nothing else in the window has it, for example when the page before this one is gone.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         keyboard = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
             DispatchQueue.main.async { // Something else may be about to get it.
-                guard let self, let window = self.window, window.firstResponder === window,
-                      (self.navigationDelegate as? WebView.Coordinator)?.isRetired != true else { return }
+                guard let self, let window = self.window, window.firstResponder === window, !self.isRetired else { return }
                 window.makeFirstResponder(self)
             }
         }

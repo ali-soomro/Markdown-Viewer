@@ -17,7 +17,8 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
     init(folder: URL) { self.folder = folder }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard !isStopped, let address = task.request.url else { return }
+        guard let address = task.request.url else { return }
+        guard !isStopped else { return task.didFailWithError(URLError(.cannotOpenFile)) } // WebKit tells the page nothing about .cancelled.
         running.insert(ObjectIdentifier(task))
         DispatchQueue.global(qos: .userInitiated).async { self.answer(task, for: address) }
     }
