@@ -20,13 +20,14 @@ final class LinkActionTests: XCTestCase {
 
     func testOtherSchemesAreRefused() throws {
         for address in ["smb://host/share", "ssh://host", "ftp://host/x", "x-apple.systempreferences:x",
-                        "shortcuts://run-shortcut?name=x", "javascript:1", "data:text/html,x"] {
+                        "shortcuts://run-shortcut?name=x", "javascript:1", "data:text/html,x", "data:image/png;base64,AA"] {
             XCTAssertEqual(LinkAction(for: try XCTUnwrap(URL(string: address))), .refuse, address)
         }
     }
 
     func testFilesTheAppReadsOpenHere() throws {
-        for name in ["a.md", "b.markdown", "c.mdown", "d.mkd", "e.txt", "F.MD", "with space.md"] {
+        // macOS takes files with exactly the last two names for plain text.
+        for name in ["a.md", "b.markdown", "c.mdown", "d.mkd", "e.txt", "F.MD", "with space.md", "README", "LICENSE"] {
             let file = try makeFile(name)
             XCTAssertEqual(LinkAction(for: file), .openHere(file), name)
         }
@@ -70,9 +71,13 @@ final class LinkActionTests: XCTestCase {
 
     func testFilesOnOtherHostsAreRefused() throws {
         let path = try makeFile("a.md").path(percentEncoded: true)
-        for host in ["server", "127.0.0.1", ":80"] {
+        for host in ["server", "127.0.0.1", ":80", "user@"] {
             XCTAssertEqual(LinkAction(for: try XCTUnwrap(URL(string: "file://\(host)\(path)"))), .refuse, host)
         }
+    }
+
+    func testAFileAddressWithoutAWholePathIsRefused() throws {
+        XCTAssertEqual(LinkAction(for: try XCTUnwrap(URL(string: "file:."))), .refuse)
     }
 
     func testEscapedSlashIsPartOfAName() throws {
