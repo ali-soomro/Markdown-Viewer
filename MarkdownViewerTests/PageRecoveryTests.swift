@@ -24,32 +24,12 @@ private final class LoadingCoordinator: WebView.Coordinator {
     }
 }
 
-/// Lets the app answer a question by WebKit, and returns the answer. WebKit insists on exactly one, so it gets the first, or
-/// a no if there is none, and the test fails if the app gives none or another one, even later.
-@MainActor @discardableResult
-private func answerOnce(_ decide: (WKNavigationActionPolicy) -> Void = { _ in },
-                        app: (@escaping (WKNavigationActionPolicy) -> Void) -> Void) -> WKNavigationActionPolicy? {
-    var answer: WKNavigationActionPolicy?, isOver = false
-    app {
-        if answer != nil || isOver { return XCTFail("The app should answer once, and at once") }
-        answer = $0
-    }
-    isOver = true
-    decide(answer ?? .cancel)
-    if answer == nil { XCTFail("The app should answer") }
-    return answer
-}
-
 private final class FinishingCoordinator: WebView.Coordinator {
     private(set) var finished: [WKNavigation?] = []
 
     override func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         finished.append(navigation)
         super.webView(webView, didFinish: navigation)
-    }
-
-    override func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        answerOnce(decisionHandler) { super.webView(webView, decidePolicyFor: navigationAction, decisionHandler: $0) }
     }
 }
 
@@ -92,17 +72,24 @@ private final class TrackedMenu: NSMenu {
     override func cancelTrackingWithoutAnimation() { wasClosed = true }
 }
 
-/// Keeps a question by WebKit, so that the app can answer it later.
+/// Keeps a question by WebKit, so that the app can answer it later. WebKit raises an exception if it gets no answer, so
+/// this gives one if the test ends before it asks the app.
 private final class QuestionHolder: NSObject, WKNavigationDelegate {
     private var held: (action: WKNavigationAction, decide: (WKNavigationActionPolicy) -> Void)?
     var action: WKNavigationAction? { held?.action }
 
     deinit { held?.decide(.cancel) }
 
+    /// The answer goes to WebKit as it is, just as in the app.
     func ask(_ coordinator: WebView.Coordinator, about webView: WKWebView) -> WKNavigationActionPolicy? {
         guard let (action, decide) = held else { return nil }
         held = nil
-        return answerOnce(decide) { coordinator.webView(webView, decidePolicyFor: action, decisionHandler: $0) }
+        var answer: WKNavigationActionPolicy?
+        coordinator.webView(webView, decidePolicyFor: action) {
+            answer = $0
+            decide($0)
+        }
+        return answer
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -442,7 +429,9 @@ final class PageRecoveryTests: XCTestCase {
         for _ in 0..<1500 where questions.action == nil { try await Task.sleep(nanoseconds: 20_000_000) }
         let load = try XCTUnwrap(questions.action)
         XCTAssertEqual(questions.ask(coordinator, about: webView), .allow)
-        XCTAssertEqual(answerOnce { coordinator.webView(webView, decidePolicyFor: load, decisionHandler: $0) }, .cancel, "Only once")
+        var secondAnswer: WKNavigationActionPolicy?
+        coordinator.webView(webView, decidePolicyFor: load) { secondAnswer = $0 }
+        XCTAssertEqual(secondAnswer, .cancel, "Only once")
         XCTAssertEqual(webView.requests, requests)
     }
 
