@@ -5,49 +5,78 @@ import Foundation
 /// It looks at the path four times a second instead of keeping the file open, so replacing the file, or a folder above
 /// it, needs no special care.
 final class FileWatcher: ObservableObject {
-    private(set) var timer: DispatchSourceTimer?
+    private var watch: Watch?
 
     deinit { stop() }
 
     /// `onChange` returns whether it could read the file. If not, it is called again.
-    func start(url: URL, onChange: @escaping () -> Bool) {
+    func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping () -> Bool) {
         stop()
-        // Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
-        let queue = DispatchQueue(label: "FileWatcher")
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        var rule = ReloadRule()
-        var isReloading = false
-        timer.schedule(deadline: .now(), repeating: 0.25)
-        timer.setEventHandler { [weak timer] in
-            guard !isReloading else { return }
-            let version = FileVersion(path: url.path)
-            guard rule.shouldReload(version) else { return }
-            isReloading = true
-            DispatchQueue.main.async {
-                let hasRead = timer?.isCancelled == false && onChange()
-                queue.async {
-                    isReloading = false
-                    if hasRead { rule.didReload(version) }
-                }
-            }
-        }
-        self.timer = timer
+        watch = Watch(url: url, interval: interval, onChange: onChange)
+    }
+
+    func stop() {
+        watch?.stop()
+        watch = nil
+    }
+
+    /// Looks at the file now.
+    func check() { watch?.checkNow() }
+}
+
+/// One run of the watcher, from start to stop.
+private final class Watch {
+    private let url: URL
+    private var onChange: (() -> Bool)?
+    /// Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
+    private let queue = DispatchQueue(label: "FileWatcher")
+    private let timer: DispatchSourceTimer
+    // Only used on `queue`.
+    private var rule = ReloadRule()
+    private var isReloading = false
+
+    init(url: URL, interval: TimeInterval, onChange: @escaping () -> Bool) {
+        self.url = url
+        self.onChange = onChange
+        timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + interval, repeating: interval)
+        timer.setEventHandler { [weak self] in self?.check() }
         timer.resume()
     }
 
     func stop() {
-        timer?.cancel()
-        timer = nil
+        timer.cancel()
+        onChange = nil
+    }
+
+    func checkNow() { queue.sync(execute: check) }
+
+    private func check() {
+        guard !isReloading else { return }
+        let version = FileVersion(path: url.path)
+        guard rule.shouldReload(version) else { return }
+        isReloading = true
+        DispatchQueue.main.async { [self] in
+            // The file can be replaced by another one while it is read.
+            let hasRead = onChange?() == true && FileVersion(path: url.path) == version
+            queue.async { [self] in
+                isReloading = false
+                if hasRead { rule.didReload(version) }
+            }
+        }
     }
 }
 
 /// Tells one version of a file from another without reading it.
 struct FileVersion: Equatable {
     let isEmpty: Bool
+    /// Some volumes store times in whole seconds, so a quick second edit can look like the same version.
+    let canMissEdits: Bool
     private let numbers: [Int]
 
     init(_ info: stat) {
         isEmpty = info.st_size == 0
+        canMissEdits = info.st_mtimespec.tv_nsec == 0
         numbers = [Int(info.st_dev), Int(truncatingIfNeeded: info.st_ino), Int(info.st_size),
                    info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
     }
@@ -72,12 +101,14 @@ struct ReloadRule {
     mutating func shouldReload(_ version: FileVersion?) -> Bool {
         let isSettled = version == last
         last = version
-        guard let version else { return false }
+        guard let version else {
+            if wasEmpty { checksWithNews = 0 }
+            return false
+        }
         guard version != reloaded else {
-            // Some volumes store times in whole seconds, so a quick second edit can look like the same version.
             checksWithNews = 0
             checksWithoutNews += 1
-            return checksWithoutNews == 10
+            return version.canMissEdits && checksWithoutNews >= 10
         }
         // Saving often starts by emptying the file, so an empty one gets two seconds, and new text starts over.
         if version.isEmpty != wasEmpty { checksWithNews = 0 }
@@ -87,8 +118,8 @@ struct ReloadRule {
     }
 
     mutating func didReload(_ version: FileVersion?) {
-        if version != reloaded { checksWithoutNews = 0 }
         reloaded = version
         checksWithNews = 0
+        checksWithoutNews = 0
     }
 }

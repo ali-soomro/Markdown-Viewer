@@ -25,22 +25,35 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertEqual(reloads("aa..,.,,..."), " !        !", "Touching it does not start the two seconds again")
     }
 
+    func testAnEmptyFileGetsTheFullTimeAgainAfterItWasMissing() {
+        XCTAssertEqual(reloads("aa........-........."), " !                 !")
+    }
+
     func testNewTextAfterAnEmptyFileCountsLikeAnyChange() {
         XCTAssertEqual(reloads("aa....bcc"), " !      !")
     }
 
-    func testTheFileIsReloadedOnceMoreForTimesInWholeSeconds() {
-        XCTAssertEqual(reloads("aaaaaaaaaaaaaaaaaaaaaa"), " !         !          ")
-        XCTAssertEqual(reloads("aaaaaaaaaaa-aaaaaaaaaa"), " !          !         ", "Only checks that find the file count")
+    func testAFileWithTimesInWholeSecondsIsReloadedAgainEveryTenChecks() {
+        XCTAssertEqual(reloads("aaaaaaaaaaa-aaaaaaaaaaaa", wholeSeconds: true), " !          !         ! ")
+        XCTAssertEqual(reloads("aaaaaaaaaaaaaaa", failing: 11...12, wholeSeconds: true), " !         !!! ")
+        XCTAssertEqual(reloads("aaaaaaaaaaaaaaaaaaaaaaaa"), " !                      ")
+    }
+
+    func testAnotherFileWithTheSameSizeAndTimesIsNew() {
+        var info = stat()
+        info.st_size = 1
+        let version = FileVersion(info)
+        info.st_ino = 1
+        XCTAssertNotEqual(FileVersion(info), version)
     }
 
     /// The checks at the positions in `failing` lead to a reload that cannot read the file.
-    private func reloads(_ checks: String, failing: ClosedRange<Int>? = nil) -> String {
+    private func reloads(_ checks: String, failing: ClosedRange<Int>? = nil, wholeSeconds: Bool = false) -> String {
         var rule = ReloadRule()
         return String(checks.enumerated().map { position, check -> Character in
             var info = stat()
             info.st_size = ".,".contains(check) ? 0 : 1
-            info.st_mtimespec.tv_sec = Int(check.asciiValue!)
+            info.st_mtimespec = timespec(tv_sec: Int(check.asciiValue!), tv_nsec: wholeSeconds ? 0 : 1)
             let version = check == "-" ? nil : FileVersion(info)
             guard rule.shouldReload(version) else { return " " }
             if failing?.contains(position) != true { rule.didReload(version) }
