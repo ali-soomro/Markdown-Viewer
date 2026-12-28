@@ -186,12 +186,9 @@ final class ScriptInjectionTests: XCTestCase {
 
     func testCodeIsColoredInLightAndDarkMode() async throws {
         let page = PageHost(markdown: "```swift\nlet x = 1\n```")
-        for (appearance, isDark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true)] {
+        for (appearance, color) in [(NSAppearance.Name.aqua, "rgb(215, 58, 73)"), (.darkAqua, "rgb(255, 123, 114)")] {
             try page.webView.appearance = NSAppearance(named: appearance)
-            try await page.wait(until: """
-            matchMedia('(prefers-color-scheme: dark)').matches === \(isDark) &&
-            (k => k && getComputedStyle(k).color !== getComputedStyle(k.closest('code')).color)(document.querySelector('#content .hljs-keyword'))
-            """)
+            try await page.wait(until: "(k => k && getComputedStyle(k).color === '\(color)')(document.querySelector('#content .hljs-keyword'))")
         }
     }
 
