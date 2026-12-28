@@ -123,13 +123,15 @@ struct WebView: NSViewRepresentable, Equatable {
                 decisionHandler(.cancel)
                 return
             }
-            // Another page would run without the template's content security policy.
-            if !templateLoadAllowed {
-                templateLoadAllowed = true
-                decisionHandler(.allow)
-                return
-            }
-            decisionHandler(.cancel)
+            // Reload in the context menu: the page stays, so show the document in it again.
+            if navigationAction.navigationType == .reload { flush() }
+            decisionHandler(allowsNextLoad() ? .allow : .cancel)
+        }
+
+        /// Only the first load, which is the template. Another page would run without its content security policy.
+        func allowsNextLoad() -> Bool {
+            defer { templateLoadAllowed = true }
+            return !templateLoadAllowed
         }
     }
 }

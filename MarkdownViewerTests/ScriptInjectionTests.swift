@@ -78,6 +78,9 @@ final class ScriptInjectionTests: XCTestCase {
         // The policy does not apply to scripts that come before it.
         let first = try await page.evaluate("document.querySelector('meta[http-equiv=Content-Security-Policy], script').tagName") as? String
         XCTAssertEqual(first, "META")
+        // WebKit ignores it anywhere else.
+        let parent = try await page.evaluate("document.querySelector('meta[http-equiv=Content-Security-Policy]').parentElement.tagName") as? String
+        XCTAssertEqual(parent, "HEAD")
         // The page must not hold a secret that lets other scripts run: styles in a document could read it.
         let attributes = try await page.evaluate("Array.from(document.scripts).flatMap(script => script.getAttributeNames())") as? [String]
         XCTAssertEqual(attributes, [])
@@ -117,15 +120,13 @@ final class ScriptInjectionTests: XCTestCase {
         try await forEachDestination { page, destination in page.update(markdown: self.redirect(to: destination)) }
     }
 
-    /// Nothing here tells the coordinator that loading has finished, because the first render can come before that.
+    /// The first render can come before loading has finished, so that must not matter.
     func testOnlyTheFirstLoadIsAllowed() {
         let coordinator = WebView.Coordinator()
-        var policies: [WKNavigationActionPolicy] = []
-        for address in ["about:blank", "about:blank", "http://127.0.0.1/"] {
-            let action = NavigationAction(to: address)
-            coordinator.webView(WKWebView(), decidePolicyFor: action) { policies.append($0) }
-        }
-        XCTAssertEqual(policies, [.allow, .cancel, .cancel])
+        XCTAssertTrue(coordinator.allowsNextLoad())
+        XCTAssertFalse(coordinator.allowsNextLoad())
+        coordinator.bridgeReady = true
+        XCTAssertFalse(coordinator.allowsNextLoad())
     }
 
     private func redirect(to destination: String) -> String {
@@ -155,11 +156,13 @@ final class ScriptInjectionTests: XCTestCase {
         }
     }
 
-    func testReloadIsRefused() async throws {
+    func testReloadShowsTheDocumentAgain() async throws {
         let page = try await PageHost.recordingBlocked()
         let navigations = try NavigationRecorder(page)
         let address = try XCTUnwrap(try page.webView.url?.absoluteString)
+        try await page.evaluate("document.querySelector('#content p').textContent = 'changed'; 0")
         try page.webView.reload()
+        try await page.wait(until: "document.querySelector('#content p').textContent === 'start'")
         try await navigations.assertRefused(address, on: page)
     }
 
@@ -221,13 +224,4 @@ final class ScriptInjectionTests: XCTestCase {
         let ran = try await page.evaluate("Boolean(window.__ran)") as? Bool
         XCTAssertEqual(ran, false, "Script from the document ran in the page", line: line)
     }
-}
-
-private final class NavigationAction: WKNavigationAction {
-    private let address: URLRequest
-
-    init(to address: String) { self.address = URLRequest(url: URL(string: address)!) }
-
-    override var request: URLRequest { address }
-    override var navigationType: WKNavigationType { .other }
 }
