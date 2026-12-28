@@ -277,7 +277,10 @@
       const token = tokens[i];
       if (token.level === level && /^(bullet|ordered)_list_/.test(token.type)) isInList = token.nesting > 0;
       else if (isInList) continue;
-      else if (token.hidden) text += token.nesting < 0 ? '\n' : ''; // a paragraph without <p>
+      else if (token.hidden) text += token.nesting < 0 ? '\0' : ''; // a paragraph without <p>, which a list can split
+      else if (token.type === 'inline') {
+        for (const part of token.children) text += part.type === 'softbreak' ? '\0' : md.renderer.renderInline([part], md.options, {});
+      }
       else if (token.type === 'fence') { // without the colors, which would take time
         const language = md.utils.unescapeAll(token.info).trim().split(/\s/)[0];
         text += JSON.stringify([language === 'mermaid' || hljs.getLanguage(language) ? language : '', token.content]);

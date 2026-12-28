@@ -158,9 +158,22 @@ final class ReadingPositionTests: XCTestCase {
     func testALineBreakThatIsWrittenAsAnEntityCounts() async throws {
         let page = try await openPage()
         let read = "Read this.\n\n"
-        let moved = try await reload(page, from: Self.above + "- Item&#10;\n\n" + read + Self.below,
-                                     to: Self.added + Self.above + read + Self.below + "- Item\n\n" + Self.added, reading: "Read this.", at: 40)
-        XCTAssertLessThan(moved, 1.5)
+        for (old, new) in [("- Item&#10;\n\n", "- Item\n\n"), ("- One\n  Two\n\n", "- One&#10;Two\n\n")] {
+            let moved = try await reload(page, from: Self.above + old + read + Self.below,
+                                         to: Self.added + Self.above + read + Self.below + new + Self.added, reading: "Read this.", at: 40)
+            XCTAssertLessThan(moved, 1.5, old)
+        }
+    }
+
+    /// Otherwise the text would not fit into its box.
+    func testMermaidMeasuresTextInTheFontOfThePage() async throws {
+        let page = try await openPage()
+        let config = "---\nconfig:\n  fontFamily: monospace\n  themeCSS: \"&, & .label { font-family: inherit !important }\"\n---\n"
+        try await openDrawn(page, "```mermaid\n" + config + "flowchart TD\n  A[WWWWWWWWWWWWWWWW]\n```\n", count: 1)
+        let difference = try await page.evaluate("""
+            (label => label.scrollWidth - label.closest('foreignObject').width.baseVal.value)(document.querySelector('#content .mermaid foreignObject div'))
+            """) as? Double
+        XCTAssertLessThan(difference ?? 99, 1.5)
     }
 
     /// Nothing else is visible, so only what follows can tell the copies apart.
@@ -607,6 +620,8 @@ final class ReadingPositionTests: XCTestCase {
             try await openDrawn(page, Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"\(label)\"] -->"), count: 1)
             let width = try await page.evaluate("document.querySelector('#content .mermaid img').naturalWidth") as? Int
             XCTAssertEqual(width, 32)
+            let loading = try await page.evaluate("document.querySelector('#content .mermaid img').getAttribute('loading')") as? String
+            XCTAssertEqual(loading, "eager")
             let rest = try await page.evaluate("document.querySelectorAll('body > :not(#content)').length") as? Int
             XCTAssertEqual(rest, 0)
             try await page.evaluate("render('')")
