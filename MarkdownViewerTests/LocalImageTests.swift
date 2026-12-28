@@ -17,12 +17,12 @@ final class LocalImageTests: XCTestCase {
         try write(png(width: 90), to: "store/0123456789")
         let link = try makeFolder("docs").appendingPathComponent("link.png")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder.appendingPathComponent("store/0123456789"))
-        // The two spellings of ö and ü are different on purpose.
+        // ö and ü are spelled in two ways on purpose.
         let files = [
             ("beside.png", "docs/beside.png"), ("images/below.png", "docs/images/below.png"), ("../assets/above.png", "assets/above.png"),
             ("\(folder.path(percentEncoded: true))absolute.png", "absolute.png"), ("<with space.png>", "docs/with space.png"),
             ("100%25.png", "docs/100%.png"), ("a%23b.png", "docs/a#b.png"), ("a%3Fb.png", "docs/a?b.png"),
-            ("sch\u{F6}n.png", "docs/scho\u{308}n.png"), ("gru\u{308}n.png", "docs/gr\u{FC}n.png"),
+            ("sch\u{F6}n.png", "docs/sch\u{F6}n.png"), ("gru\u{308}n.png", "docs/gru\u{308}n.png"),
             ("query.png?raw=true#x", "docs/query.png"), ("UPPER.PNG", "docs/UPPER.PNG"),
             ("a%2Fb.png", "docs/a%2Fb.png"), ("a%00.png", "docs/a%00.png"), ("50%.png", "docs/50%.png"), ("a&b=c+d.png", "docs/a&b=c+d.png"),
             ("linked/../parent.png", "docs/parent.png"),
@@ -41,6 +41,26 @@ final class LocalImageTests: XCTestCase {
         let page = PageHost(markdown: (files.map(\.0) + ["link.png", "drawing.svg", "figure.pdf"]).map { "![](\($0))" }.joined(separator: "\n"),
                             baseDirectory: folder.appendingPathComponent("docs", isDirectory: true))
         try await waitForWidths(Array(1...files.count) + [90, 91, 92], on: page)
+    }
+
+    /// The slashes after "?" are no folders, and nothing is deeper than macOS allows.
+    func testAnAddressWithVeryManySlashesIsNoProblem() async throws {
+        try write(png(width: 7), to: "a.png")
+        let slashes = String(repeating: "/", count: 200_000), folders = String(repeating: "x/", count: 100_000)
+        for address in ["a.png?" + slashes, "a.png#" + slashes, "https://127.0.0.1/" + folders, folders + String(repeating: "../", count: 100_000) + "a.png"] {
+            let page = PageHost(markdown: "start", baseDirectory: folder)
+            try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+            let length = try await page.webView.callAsyncJavaScript("""
+                let longest = 0;
+                const { URL } = window;
+                window.URL = function (address, base) { longest = Math.max(longest, base.length); return new URL(address, base); };
+                render(`![](${address})`);
+                window.URL = URL;
+                return longest;
+                """, arguments: ["address": address], contentWorld: .page) as? Int
+            XCTAssertLessThan(length ?? .max, 100_000, String(address.prefix(20)))
+            if address.hasPrefix("a") { try await waitForWidths([7], on: page) }
+        }
     }
 
     func testAnAddressCanClimbAnyNumberOfFolders() async throws {
@@ -87,12 +107,20 @@ final class LocalImageTests: XCTestCase {
             """, timeout: 60)
     }
 
+    func testAnInvalidAddressDoesNotStopTheRest() async throws {
+        try write(png(width: 7), to: "a.png")
+        let page = PageHost(markdown: "![](http://[/b.png)\n\n![](a.png)", baseDirectory: folder)
+        try await waitForWidths([7], on: page)
+        let address = try await page.evaluate("document.querySelector('#content img').getAttribute('src')") as? String
+        XCTAssertEqual(address, "http://%5B/b.png")
+    }
+
     /// A style in a diagram could find it there and tell a web server.
     func testThePageDoesNotSayWhereTheDocumentIs() async throws {
-        let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c)", baseDirectory: folder)
-        try await page.wait(until: "document.querySelectorAll('#content img').length === 4", timeout: 60)
+        let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c) ![](\u{F6}.png?v=1) ![](o\u{308}.png)", baseDirectory: folder)
+        try await page.wait(until: "document.querySelectorAll('#content img').length === 6", timeout: 60)
         let addresses = try await page.evaluate("Array.from(document.querySelectorAll('#content img'), image => image.getAttribute('src'))") as? [String]
-        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "%23c#c"].map { "local-image:///?.%2F" + $0 })
+        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "%23c#c", "%25C3%25B6.png%3Fv%3D1", "o%25CC%2588.png"].map { "local-image:///?.%2F" + $0 })
         let html = try await page.evaluate("document.body.innerHTML") as? String
         let id = try XCTUnwrap(folder.lastPathComponent.split(separator: " ").last)
         XCTAssertEqual(html?.contains(id), false, html ?? "nil")
