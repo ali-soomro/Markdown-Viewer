@@ -47,9 +47,11 @@ final class LocalImageTests: XCTestCase {
     func testAnAddressWithVeryManySlashesIsNoProblem() async throws {
         try write(png(width: 7), to: "a.png")
         let slashes = String(repeating: "/", count: 200_000), folders = String(repeating: "x/", count: 100_000)
-        for address in ["a.png?" + slashes, "a.png#" + slashes, "https://127.0.0.1/" + folders, folders + String(repeating: "../", count: 100_000) + "a.png"] {
+        for (address, isShown) in [("a.png?" + slashes, true), ("a.png#" + slashes, true), ("https://127.0.0.1/" + folders, false),
+                                   (folders + String(repeating: "../", count: 100_000) + "a.png", true)] {
             let page = PageHost(markdown: "start", baseDirectory: folder)
             try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+            try await page.settle()
             let length = try await page.webView.callAsyncJavaScript("""
                 let longest = 0;
                 const { URL } = window;
@@ -59,7 +61,8 @@ final class LocalImageTests: XCTestCase {
                 return longest;
                 """, arguments: ["address": address], contentWorld: .page) as? Int
             XCTAssertLessThan(length ?? .max, 100_000, String(address.prefix(20)))
-            if address.hasPrefix("a") { try await waitForWidths([7], on: page) }
+            XCTAssertGreaterThan(length ?? 0, 0, "It should have been worked out here")
+            if isShown { try await waitForWidths([7], on: page) }
         }
     }
 
