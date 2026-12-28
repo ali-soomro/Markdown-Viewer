@@ -65,6 +65,7 @@ final class LocalImageTests: XCTestCase {
             if isShown { try await waitForWidths([7], on: page) }
             let source = try await page.evaluate("document.querySelector('#content img').getAttribute('src')") as? String
             XCTAssertEqual(source == address, !isShown)
+            XCTAssertLessThan(source?.count ?? .max, address.count + 100, "WebKit refuses very long addresses")
         }
     }
 
@@ -119,6 +120,19 @@ final class LocalImageTests: XCTestCase {
         try await waitForWidths([1, 2, 3], on: page)
     }
 
+    /// WebKit writes the name of a server in small letters, so it can become the made-up one.
+    func testAServerCanHaveTheMadeUpName() async throws {
+        let page = PageHost(markdown: "start", baseDirectory: folder)
+        try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+        try await page.settle()
+        let source = try await page.webView.callAsyncJavaScript("""
+            Math.random = () => 2 ** -24;
+            render('![](//MADE-UP5.960464477539063E-8/a.png)');
+            return document.querySelector('#content img').getAttribute('src');
+            """, contentWorld: .page) as? String
+        XCTAssertEqual(source, "local-image:///?file%3A%2F%2Fmade-up5.960464477539063e-8%2Fa.png")
+    }
+
     /// Such an address would start at the folder that the app was started in.
     func testAnAddressWithoutAWholePathIsNotRead() throws {
         let images = LocalImages(folder: folder)
@@ -162,7 +176,7 @@ final class LocalImageTests: XCTestCase {
         let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c) ![](\u{F6}.png?v=1) ![](o\u{308}.png)", baseDirectory: folder)
         try await page.wait(until: "document.querySelectorAll('#content img').length === 6", timeout: 60)
         let addresses = try await page.evaluate("Array.from(document.querySelectorAll('#content img'), image => image.getAttribute('src'))") as? [String]
-        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "%23c#c", "%25C3%25B6.png%3Fv%3D1", "o%25CC%2588.png"].map { "local-image:///?.%2F" + $0 })
+        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "#c", "%25C3%25B6.png?v=1", "o%25CC%2588.png"].map { "local-image:///?.%2F" + $0 })
         let html = try await page.evaluate("document.body.innerHTML") as? String
         let id = try XCTUnwrap(folder.lastPathComponent.split(separator: " ").last)
         XCTAssertEqual(html?.contains(id), false, html ?? "nil")
@@ -189,6 +203,12 @@ final class LocalImageTests: XCTestCase {
         XCTAssertEqual(opened, [])
         XCTAssertEqual(images.open(try address(of: "a.png"))?.type, .png)
         XCTAssertEqual(opened, [folder.path + "/a.png"])
+        // Some volumes tell the two spellings of ö apart. Swift does not, so compare the bytes.
+        for name in ["\u{F6}.png", "o\u{308}.png"] {
+            try write(png(width: 7), to: name)
+            XCTAssertNotNil(images.open(try address(of: name)))
+            XCTAssertEqual(opened.last.map { Array($0.utf8) }, Array((folder.path + "/" + name).utf8))
+        }
     }
 
     func testAFileThatIsReplacedByAPipeJustBeforeItIsOpenedIsClosedAgain() throws {
@@ -235,7 +255,26 @@ final class LocalImageTests: XCTestCase {
         XCTAssertEqual(answers.events, ["image/png", "1000000 bytes", "1000000 bytes", "500000 bytes", "end"])
         XCTAssertEqual(answers.data, data)
         XCTAssertEqual(answers.opened, ["away from the main thread"])
-        XCTAssertEqual(answers.read, Array(repeating: "away from the main thread", count: 4))
+        XCTAssertEqual(answers.read, Array(repeating: "away from the main thread", count: 3))
+    }
+
+    func testAFileThatKeepsGrowingIsReadUpToTheSizeItHad() async throws {
+        try write(Data(count: 1_500_000), to: "growing.png")
+        let writer = try FileHandle(forWritingTo: folder.appendingPathComponent("growing.png"))
+        try writer.seekToEnd()
+        var parts = 0
+        let answers = try await request("growing.png", beforeReading: {
+            parts += 1
+            if parts < 10 { try writer.write(contentsOf: Data(count: 1_000_000)) }
+        })
+        XCTAssertEqual(answers.events, ["image/png", "1000000 bytes", "500000 bytes", "end"])
+    }
+
+    func testAFileThatShrinksEndsEarly() async throws {
+        try write(Data(count: 2_500_000), to: "shrinking.png")
+        let path = folder.path + "/shrinking.png"
+        let answers = try await request("shrinking.png", beforeReading: { XCTAssertEqual(truncate(path, 1_200_000), 0) })
+        XCTAssertEqual(answers.events, ["image/png", "1000000 bytes", "200000 bytes", "end"])
     }
 
     func testAMissingImageIsReported() async throws {
@@ -251,7 +290,7 @@ final class LocalImageTests: XCTestCase {
             let answers = try await request("large.png", stopAfter: count)
             XCTAssertEqual(answers.events, Array(all.prefix(count)))
             XCTAssertEqual(answers.opened, count == 0 ? [] : ["away from the main thread"])
-            XCTAssertEqual(answers.read.count, count, "At most one more part")
+            XCTAssertEqual(answers.read.count, min(count, 3), "At most one more part")
         }
         for opens in [true, false] {
             let answers = try await request("large.png", stopWhileOpening: opens)
@@ -284,7 +323,8 @@ final class LocalImageTests: XCTestCase {
     }
 
     /// Asks for an image as WebKit does, and returns the answers when the app has let go of the request.
-    private func request(_ name: String, stopAfter count: Int? = nil, stopWhileOpening opens: Bool? = nil) async throws -> Answers {
+    private func request(_ name: String, stopAfter count: Int? = nil, stopWhileOpening opens: Bool? = nil,
+                         beforeReading: @escaping () throws -> Void = {}) async throws -> Answers {
         let images = LocalImages(folder: folder), webView = WKWebView(), answers = Answers()
         let openFile = images.openFile, readPart = images.readPart
         func thread() -> String { Thread.isMainThread ? "on the main thread" : "away from the main thread" }
@@ -297,7 +337,8 @@ final class LocalImageTests: XCTestCase {
         }
         images.readPart = {
             answers.read.append(thread())
-            return try readPart($0)
+            try beforeReading()
+            return try readPart($0, $1)
         }
         do {
             let task = RecordingTask(try address(of: name), answers)
