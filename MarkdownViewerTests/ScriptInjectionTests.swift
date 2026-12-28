@@ -119,7 +119,10 @@ final class ScriptInjectionTests: XCTestCase {
     }
 
     func testDiagramCannotRedirectThePage() async throws {
-        try await forEachDestination { page, destination in page.update(markdown: self.redirect(to: destination)) }
+        try await forEachDestination { page, destination in
+            page.update(markdown: self.redirect(to: destination))
+            try await page.wait(until: "document.querySelector('#content .mermaid svg')", timeout: 30)
+        }
     }
 
     /// The page is rendered when it is ready, and once more when it has loaded. WebKit has room for one redirect only, so
@@ -188,13 +191,24 @@ final class ScriptInjectionTests: XCTestCase {
         XCTAssertEqual(try page.webView.registeredDraggedTypes, [])
     }
 
-    /// The first render can come before loading has finished, so that must not matter.
-    func testOnlyTheFirstLoadIsAllowed() {
-        let coordinator = WebView.Coordinator()
-        XCTAssertTrue(coordinator.allowsNextLoad())
-        XCTAssertFalse(coordinator.allowsNextLoad())
-        coordinator.bridgeReady = true
-        XCTAssertFalse(coordinator.allowsNextLoad())
+    func testALoadBeforeTheTemplateIsRefused() async throws {
+        let coordinator = RecordingCoordinator()
+        coordinator.competitor = URL(string: "http://127.0.0.1/")
+        let page = PageHost(WebView(markdown: "start", baseDirectory: nil, newCoordinator: { coordinator }))
+        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 30)
+        XCTAssertEqual(coordinator.decisions.first?.url, coordinator.competitor, "The other load came too late, so this proves nothing")
+        XCTAssertEqual(coordinator.decisions.map(\.policy), [.cancel, .allow])
+        XCTAssertEqual(coordinator.commits, 1, "Only the template")
+    }
+
+    /// The app recognises its template by the address of the folder, so that must come back from WebKit as it was.
+    func testThePageOpensInAFolderWithAnyName() async throws {
+        let names = ["a b", "50% #1?", "caf\u{E9}", "cafe\u{301}", "%20", "~'\"<>[]{}|^`\\", "😀", "C:", "a\nb", "a/../b", "./a"]
+        for name in names {
+            let folder = URL(fileURLWithPath: "/tmp/" + name, isDirectory: true)
+            let page = PageHost(markdown: "start", baseDirectory: folder)
+            try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 30)
+        }
     }
 
     private func redirect(to destination: String) -> String {
@@ -272,12 +286,12 @@ final class ScriptInjectionTests: XCTestCase {
         }
     }
 
-    /// Tries to leave the same page for one place after the other, and checks that the document stays and still works.
+    /// Tries to leave a page for each place, and checks that the document stays and still works.
     private func forEachDestination(line: UInt = #line, _ leave: (PageHost, String) async throws -> Void) async throws {
-        let page = try await PageHost.recordingBlocked()
-        let navigations = try NavigationRecorder(page)
-        try await page.evaluate("window.__same = true; 0")
         for destination in ["about:blank", "http://127.0.0.1/", "https://127.0.0.1/"] {
+            let page = try await PageHost.recordingBlocked()
+            let navigations = try NavigationRecorder(page)
+            try await page.evaluate("window.__same = true; 0")
             try await leave(page, destination)
             try await navigations.assertRefused(destination, on: page, line: line)
             page.update(markdown: "still here after \(destination)")

@@ -79,6 +79,8 @@ final class RecordingCoordinator: WebView.Coordinator {
     private(set) var renders = 0
     /// How many decisions were made before the template had finished loading.
     private(set) var decisionsBeforeFinish: Int?
+    /// An address that is loaded just before the template.
+    var competitor: URL?
     /// The address of a frame that is there before anything else in the page.
     var firstFrame: String?
     /// The decision about that frame, which it only gets from `answerFirstFrame`. Until then, the page cannot finish loading.
@@ -92,6 +94,7 @@ final class RecordingCoordinator: WebView.Coordinator {
     override weak var webView: WKWebView? {
         didSet {
             firstDraggedTypes = webView?.registeredDraggedTypes
+            if let competitor { webView?.load(URLRequest(url: competitor)) }
             guard let firstFrame else { return }
             let source = "{ const f = document.createElement('iframe'); f.src = '\(firstFrame)'; document.documentElement.append(f); }"
             webView?.configuration.userContentController.addUserScript(

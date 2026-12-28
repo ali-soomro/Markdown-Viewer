@@ -29,6 +29,7 @@ struct WebView: NSViewRepresentable, Equatable {
         context.coordinator.webView = webView
 
         let base = baseDirectory ?? Bundle.main.bundleURL
+        context.coordinator.templateURL = base
         context.coordinator.templateNavigation = webView.loadHTMLString(Self.renderedTemplate, baseURL: base)
         return webView
     }
@@ -97,6 +98,7 @@ struct WebView: NSViewRepresentable, Equatable {
         var workspace = NSWorkspace.shared
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
+        var templateURL: URL? // a folder
         private var templateLoadAllowed = false
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -126,13 +128,12 @@ struct WebView: NSViewRepresentable, Equatable {
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(allowsNextLoad() ? .allow : .cancel)
-        }
-
-        /// Only the first load, which is the template. Another page would run without its content security policy.
-        func allowsNextLoad() -> Bool {
-            defer { templateLoadAllowed = true }
-            return !templateLoadAllowed
+            // Any other page would run without the template's content security policy.
+            // WebKit can spell its address differently, for example without "..", so compare the paths.
+            let isTemplate = navigationAction.targetFrame?.isMainFrame == true && navigationAction.request.url?.isFileURL == true
+                && navigationAction.request.url?.standardizedFileURL.path == templateURL?.standardizedFileURL.path
+            decisionHandler(isTemplate && !templateLoadAllowed ? .allow : .cancel)
+            if isTemplate { templateLoadAllowed = true }
         }
 
         private func follow(_ link: URL) {
