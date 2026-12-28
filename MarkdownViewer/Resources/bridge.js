@@ -209,7 +209,7 @@
   // document stays where it is. Without one, the share of the page above the window stays the same.
   function preserveScroll(fn) {
     const y = window.scrollY;
-    const max = document.documentElement.scrollHeight - window.innerHeight;
+    const max = endOfPage();
     const ratio = max > 0 ? y / max : 0;
     // While diagrams are drawn, their short source can leave the block above the window, and the window at an end of the
     // page, only for now.
@@ -217,20 +217,31 @@
     const isAtTop = y <= 0 && !isWaiting, isAtEnd = !isAtTop && y >= max - 1 && !isWaiting;
     const oldBlocks = currentBlocks(), oldHTML = blockHTML;
     const visible = oldBlocks.map((block, index) => ({ index, rect: block.getBoundingClientRect() }))
-      .filter(({ rect }) => !isAtTop && !isAtEnd && rect.bottom >= 1 && rect.top <= window.innerHeight - 1);
+      .filter(({ rect }) => !isAtTop && !isAtEnd && rect.bottom >= 1 && rect.top <= document.documentElement.clientHeight - 1);
     if (isWaiting) {
       visible.unshift({ index: oldBlocks.indexOf(reading.block), rect: { top: reading.top } });
     }
     fn();
     const newBlocks = currentBlocks();
-    // The number in the id of a repeated heading changes with the headings above it.
-    blockHTML = newBlocks.map(block => block.outerHTML.replace(/(<h[1-6]) id="[^"]*"/g, '$1'));
+    blockHTML = newBlocks.map(htmlWithoutIds);
     const newIndex = blockFinder(oldHTML, blockHTML);
     const kept = visible.find(({ index }) => newIndex(index) >= 0);
     reading = kept ? { block: newBlocks[newIndex(kept.index)], top: kept.rect.top } : null;
-    const newMax = document.documentElement.scrollHeight - window.innerHeight;
     if (reading) scrollToReading();
-    else window.scrollTo(0, isAtEnd ? newMax : Math.round(ratio * newMax));
+    else window.scrollTo(0, isAtEnd ? endOfPage() : Math.round(ratio * endOfPage()));
+  }
+
+  // Unlike the height of the window, this leaves out a scroll bar that is always shown.
+  function endOfPage() {
+    return document.documentElement.scrollHeight - document.documentElement.clientHeight;
+  }
+
+  // Only headings have ids. The number in that of a repeated heading changes with the headings above it.
+  function htmlWithoutIds(block) {
+    if (!block.id && !block.querySelector('[id]')) return block.outerHTML;
+    const copy = block.cloneNode(true);
+    for (const heading of [copy, ...copy.querySelectorAll('[id]')]) heading.removeAttribute('id');
+    return copy.outerHTML;
   }
 
   // Finds the new index of an old block. The end of the document comes first, because all text after a block that is

@@ -30,6 +30,7 @@ final class ReadingPositionTests: XCTestCase {
             ("same text added above", same + read + same, same + same + read + same),
             ("same text added below", same + read + same, same + read + same + same),
             ("same headings added above", repeated + fixed, fixed + repeated + fixed),
+            ("text like the id of a heading", above + "`<h2 id=\"a\"`\n\n" + read + below, added + above + "`<h2`\n\n" + added + read + "`<h2 id=\"b\"`\n\n" + below),
         ]
         let page = try await openPage()
         for (name, old, new) in cases {
@@ -173,6 +174,64 @@ final class ReadingPositionTests: XCTestCase {
         XCTAssertLessThan(state.last ?? 0, 1, "All diagrams should be above the window")
     }
 
+    /// The page never moves in between, and not only when the last diagram is there.
+    func testEachDiagramLeavesTheTextInPlace() async throws {
+        let page = try await openPage()
+        let old = Self.above + Self.diagram + Self.diagram + "Read this.\n\n" + Self.below
+        try await openDrawn(page, old, count: 2)
+        try await holdDiagrams(page)
+        try await page.evaluate("scrollTo(0, scrollY + place('Read this.') - 5); render(\(quoted(Self.added + old)))")
+        for count in 1...2 {
+            try await page.wait(until: "held.length === \(count)", timeout: 60)
+            try await page.evaluate("held[\(count - 1)]()")
+            try await waitUntilDrawn(page, count: count)
+            let top = try await page.evaluate("place('Read this.')") as? Double
+            XCTAssertEqual(top ?? 0, 5, accuracy: 1.5, "\(count)")
+        }
+    }
+
+    /// Mermaid finishes a diagram for the version before the last one.
+    func testADiagramOfAnOlderVersionMovesNothing() async throws {
+        let page = try await openPage()
+        let old = Self.above + Self.diagram + "Read this.\n\n" + Self.below
+        try await openDrawn(page, old, count: 1)
+        try await holdDiagrams(page)
+        try await page.evaluate("scrollTo(0, scrollY + place('Read this.') - 5); render(\(quoted(Self.added + old)))")
+        try await page.wait(until: "held.length === 1", timeout: 60)
+        try await page.evaluate("render(\(quoted("More.\n\n" + Self.added + old))); held[0]()")
+        try await page.wait(until: "held.length === 2", timeout: 60)
+        try await waitForFrames(page)
+        let state = try await page.evaluate("[document.querySelectorAll('#content .mermaid svg').length, place('Read this.')]") as? [Double] ?? []
+        XCTAssertEqual(state.first, 0)
+        XCTAssertEqual(state.last ?? 0, 5, accuracy: 1.5)
+        try await page.evaluate("held[1]()")
+        try await waitUntilDrawn(page, count: 1)
+        let top = try await page.evaluate("place('Read this.')") as? Double
+        XCTAssertEqual(top ?? 0, 5, accuracy: 1.5)
+    }
+
+    /// Scroll bars that are always shown take space from the window.
+    func testAScrollBarIsNotAPartOfTheWindow() async throws {
+        let page = try await openPage()
+        let old = Self.above + "Read this.\n\n" + Self.below
+        let state = try await page.evaluate("""
+            document.head.insertAdjacentHTML('beforeend', '<style>::-webkit-scrollbar { width: 20px; height: 20px }</style>');
+            document.body.style.minWidth = '3000px';
+            render(\(quoted(old)));
+            var end = () => document.documentElement.scrollHeight - document.documentElement.clientHeight;
+            scrollTo(0, end() - 5);
+            var before = place('Below 60.');
+            render(\(quoted(old + Self.added)));
+            var after = place('Below 60.');
+            scrollTo(0, end());
+            render(\(quoted(old)));
+            [innerHeight - document.documentElement.clientHeight, after - before, end() - scrollY]
+            """) as? [Double] ?? []
+        XCTAssertEqual(state.first, 20, "There should be a scroll bar")
+        XCTAssertEqual(state.dropFirst().first ?? 99, 0, accuracy: 1.5)
+        XCTAssertEqual(state.last, 0, "The very end should stay the very end")
+    }
+
     /// Its source is so short that it is above the window until the diagram is drawn.
     func testADiagramAtTheTopStays() async throws {
         let page = try await openPage()
@@ -263,6 +322,20 @@ final class ReadingPositionTests: XCTestCase {
     private func openDrawn(_ page: PageHost, _ markdown: String, count: Int) async throws {
         try await page.evaluate("render(\(quoted(markdown)))")
         try await waitUntilDrawn(page, count: count)
+    }
+
+    /// From now on each finished diagram waits in `held` until the test lets it go.
+    private func holdDiagrams(_ page: PageHost) async throws {
+        try await page.evaluate("""
+            var held = [];
+            const draw = mermaid.render;
+            mermaid.render = async (...all) => {
+              const diagram = await draw.apply(mermaid, all);
+              await new Promise(go => held.push(go));
+              return diagram;
+            };
+            0
+            """)
     }
 
     private func waitUntilDrawn(_ page: PageHost, count: Int) async throws {
