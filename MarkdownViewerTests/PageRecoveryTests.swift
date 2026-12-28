@@ -11,6 +11,29 @@ private final class CountingRecovery: PageRecovery {
     }
 }
 
+/// Looks at the page before it when its own starts to load.
+private final class LoadingCoordinator: WebView.Coordinator {
+    private let old: WebView.Coordinator?
+    private(set) var wasOldPageGone: Bool?
+
+    init(before old: WebView.Coordinator?) { self.old = old }
+
+    override func loadTemplate(for folder: URL) {
+        if let old { wasOldPageGone = old.isRetired && old.webView != nil && old.webView?.window == nil }
+        super.loadTemplate(for: folder)
+    }
+}
+
+private final class ImageRequest: NSObject, WKURLSchemeTask {
+    let request = URLRequest(url: URL(string: "local-image:///?a.png")!)
+    private(set) var isRefused = false
+
+    func didReceive(_ response: URLResponse) { XCTFail("It should be refused") }
+    func didReceive(_ data: Data) { XCTFail("It should be refused") }
+    func didFinish() { XCTFail("It should be refused") }
+    func didFailWithError(_ error: any Error) { isRefused = true }
+}
+
 /// Keeps a question by WebKit, so that a test can answer it later. WebKit insists on an answer.
 private final class QuestionHolder: NSObject, WKNavigationDelegate {
     private var held: (action: WKNavigationAction, decide: (WKNavigationActionPolicy) -> Void)?
@@ -166,10 +189,12 @@ final class PageRecoveryTests: XCTestCase {
             try await waitUntilShown("before", from: old, on: page)
             if isOtherObject {
                 let webView = try page.webView
+                weak var previous: MarkdownDocument?
+                previous = document
                 document = MarkdownDocument()
-                update(page, to: "other", in: old)
-                for _ in 0..<1500 where recovery.text != document.text { try await Task.sleep(nanoseconds: 20_000_000) }
-                XCTAssertEqual(recovery.text, document.text)
+                update(page, to: "before", in: old)
+                for _ in 0..<1500 where previous != nil { try await Task.sleep(nanoseconds: 20_000_000) }
+                XCTAssertNil(previous, "The view should have the new object")
                 XCTAssertIdentical(try page.webView, webView)
             }
             for _ in 1...3 { try await reportEnd(of: page, bringsNewPage: true) }
@@ -207,18 +232,24 @@ final class PageRecoveryTests: XCTestCase {
     }
 
     /// SwiftUI makes the new page before it lets go of the old one.
-    func testANewPageRetiresTheOldOneWhileSwiftUIStillHasThat() async throws {
+    func testTheOldPageIsGoneBeforeTheNewOneLoads() async throws {
+        var coordinators: [LoadingCoordinator] = []
         func pages(_ count: Int) -> some View {
-            VStack { ForEach(0..<count, id: \.self) { _ in WebView(markdown: "text", baseDirectory: self.old, recovery: self.recovery) } }
+            VStack {
+                ForEach(0..<count, id: \.self) { _ in
+                    WebView(markdown: "text", baseDirectory: self.old, newCoordinator: {
+                        coordinators.append(LoadingCoordinator(before: coordinators.last))
+                        return coordinators.last!
+                    }, recovery: self.recovery)
+                }
+            }
         }
         let host = PageHost(pages(1))
         try await host.wait(until: "document.querySelector('#content p')", timeout: 60)
-        let webView = try host.webView, coordinator = try host.coordinator
-        XCTAssertFalse(coordinator.isRetired)
+        XCTAssertEqual(coordinators.first?.isRetired, false)
         host.update(pages(2))
-        for _ in 0..<1500 where !coordinator.isRetired { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertTrue(coordinator.isRetired)
-        XCTAssertNil(webView.window)
+        for _ in 0..<1500 where coordinators.last?.wasOldPageGone == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(coordinators.last?.wasOldPageGone, true)
     }
 
     func testAPageStopsAsSoonAsThereIsANewOne() async throws {
@@ -278,17 +309,15 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(workspace.requests, [])
         coordinator.pendingMarkdown = "late"
         coordinator.webView(webView, didFinish: coordinator.templateNavigation)
-        let state = try await webView.callAsyncJavaScript("return [document.body === null, isLate]", contentWorld: .page) as? [Bool]
-        XCTAssertEqual(state, [true, false], "Diagrams are drawn at the end of the body, not in the document")
-        let result = try await webView.callAsyncJavaScript("""
-            return await new Promise(resolve => {
-              const image = new Image();
-              [image.onload, image.onerror] = [() => resolve('shown'), () => resolve('refused')];
-              image.src = 'local-image:///?a.png#late';
-              setTimeout(() => resolve('no answer'), 20000);
-            });
-            """, contentWorld: .page) as? String
-        XCTAssertEqual(result, "refused")
+        let isAnswered = expectation(description: "The old page answers")
+        webView.evaluateJavaScript("[document.body === null, isLate]") { state, _ in
+            XCTAssertEqual(state as? [Bool], [true, false], "Diagrams are drawn at the end of the body, not in the document")
+            isAnswered.fulfill()
+        }
+        await fulfillment(of: [isAnswered], timeout: 60)
+        let late = ImageRequest()
+        images.webView(webView, start: late)
+        XCTAssertTrue(late.isRefused)
         for _ in 0..<1500 where file != nil { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertNil(file, "The app should be done with the image")
         coordinator.webViewWebContentProcessDidTerminate(webView)

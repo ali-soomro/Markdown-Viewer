@@ -46,7 +46,7 @@ struct ContentView: View {
 class PageRecovery: ObservableObject {
     /// How many new pages were needed.
     @Published private(set) var pages = 0
-    private(set) var text: String?
+    private var text: String?
     private var folder: URL?
     private weak var page: WebView.Coordinator?
     private var recentEnds: [ContinuousClock.Instant] = []
