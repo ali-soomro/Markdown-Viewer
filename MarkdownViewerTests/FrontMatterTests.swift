@@ -24,6 +24,7 @@ final class FrontMatterTests: XCTestCase {
         for text in ["---\n\nNote: text\n---",
                      "---\n \t\nNote: text\n---",
                      "---\nNote: text\n...",
+                     "---\nNote: text\n...\n\n# Title\n---\nText",
                      "---\nNote: text\n\n---\n\nText\n---",
                      "---\nNote: text\n \n---",
                      "--- \nNote: text\n---",
