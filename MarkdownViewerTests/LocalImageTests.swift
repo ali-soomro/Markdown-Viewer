@@ -173,11 +173,11 @@ final class LocalImageTests: XCTestCase {
 
     /// A style in a diagram could find it there and tell a web server.
     func testThePageDoesNotSayWhereTheDocumentIs() async throws {
-        let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c) ![](\u{F6}.png?v=1) ![](o\u{308}.png) ![](d.png?) ![](d.png#) ![](d.svg?#e?f)", baseDirectory: folder)
-        try await page.wait(until: "document.querySelectorAll('#content img').length === 9", timeout: 60)
+        let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c) ![](\u{F6}.png?v=1) ![](o\u{308}.png) ![](d.png?) ![](d.png#) ![](d.svg?#e?f) ![](e.png?') ![](e.png?%27)", baseDirectory: folder)
+        try await page.wait(until: "document.querySelectorAll('#content img').length === 11", timeout: 60)
         let addresses = try await page.evaluate("Array.from(document.querySelectorAll('#content img'), image => image.getAttribute('src'))") as? [String]
-        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "#c", "%25C3%25B6.png?v=1", "o%25CC%2588.png", "d.png?", "d.png#", "d.svg?#e?f"].map { "local-image:///?.%2F" + $0 })
-        let html = try await page.evaluate("document.body.innerHTML") as? String
+        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "#c", "%25C3%25B6.png?v=1", "o%25CC%2588.png", "d.png?", "d.png#", "d.svg?#e?f", "e.png?'", "e.png?%27"].map { "local-image:///?.%2F" + $0 })
+        let html = try await page.evaluate("document.documentElement.outerHTML") as? String
         let id = try XCTUnwrap(folder.lastPathComponent.split(separator: " ").last)
         XCTAssertEqual(html?.contains(id), false, html ?? "nil")
     }
@@ -227,13 +227,17 @@ final class LocalImageTests: XCTestCase {
         XCTAssertEqual(error, ENXIO)
     }
 
-    func testAFileReferenceCountsAsTheFileItStandsFor() throws {
+    /// It stands for one file, but that file can move and leave its path to another one before it is opened.
+    func testAFileReferenceIsNotRead() throws {
         try write(png(width: 7), to: "a.png")
-        try write(png(width: 7), to: "secret")
-        for (name, isImage) in [("a.png", true), ("secret", false)] {
-            let file = CFURLCreateFileReferenceURL(nil, folder.appendingPathComponent(name) as CFURL, nil)?.takeRetainedValue()
-            let reference = CFURLGetString(try XCTUnwrap(file)) as String
-            XCTAssertEqual(LocalImages(folder: folder).open(try address(of: reference)) != nil, isImage, name)
+        let file = CFURLCreateFileReferenceURL(nil, folder.appendingPathComponent("a.png") as CFURL, nil)?.takeRetainedValue()
+        let reference = CFURLGetString(try XCTUnwrap(file)) as String
+        for text in [reference, reference.replacingOccurrences(of: ".file", with: "%2Efile")] {
+            let images = LocalImages(folder: folder)
+            var opened: [String] = []
+            images.openFile = { opened.append($0); return -1 }
+            XCTAssertNil(images.open(try address(of: text)))
+            XCTAssertEqual(opened, [], text)
         }
     }
 

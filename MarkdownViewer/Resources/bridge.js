@@ -96,23 +96,21 @@
   // for made-up folders with a name that is not in the address, and this counts how many of them are left.
   function localImage(address) {
     if (/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(address)) return address; // It can hold a whole picture.
+    const end = address.search(/[?#]|$/), file = address.slice(0, end);
     // It cannot climb higher than it has parts, and no real path has as many parts as 1024.
     let depth = 1;
-    for (let i = 0; i < address.length && depth < 1024 && address[i] !== '?' && address[i] !== '#'; i++) {
-      if (address[i] === '/' || address[i] === '\\') depth++;
-    }
+    for (let i = 0; i < file.length && depth < 1024; i++) if (file[i] === '/' || file[i] === '\\') depth++;
     let madeUp, url;
-    do madeUp = 'made-up' + Math.random(); while (address.includes(madeUp));
+    do madeUp = 'made-up' + Math.random(); while (file.includes(madeUp));
     madeUp += '/';
     try {
-      url = new URL(address, 'file:///' + madeUp.repeat(depth));
+      url = new URL(file, 'file:///' + madeUp.repeat(depth));
     } catch { return address; }
     if (url.protocol !== 'file:') return address;
-    const end = url.href.search(/[?#]|$/);
     const parts = url.pathname.split(madeUp); // not the name of a server, which can be the made-up one in capitals
-    const path = parts.length > 1 ? './' + '../'.repeat(depth - parts.length + 1) + parts.at(-1) : url.href.slice(0, end);
+    const path = parts.length > 1 ? './' + '../'.repeat(depth - parts.length + 1) + parts.at(-1) : url.href;
     // With another "?v=2" WebKit loads the image again, and the part after "#" can choose a part of an SVG.
-    return 'local-image:///?' + encodeURIComponent(path) + url.href.slice(end);
+    return 'local-image:///?' + encodeURIComponent(path) + address.slice(end);
   }
 
   const imageElement = md.renderer.rules.image;
