@@ -32,17 +32,16 @@ final class FileAssociationTests: XCTestCase {
         ]])
     }
 
+    /// Uses a different type for each extension, because on this machine they can all have the same one.
     func testReadsTheTypeOfEveryExtension() {
         let lookUp = MarkdownDocument.typeForExtension
         defer { MarkdownDocument.typeForExtension = lookUp }
         let types: [String: UTType] = ["md": .png, "markdown": .jpeg, "mdown": .gif, "mkd": .pdf]
         MarkdownDocument.typeForExtension = { types[$0] }
-        let readable = MarkdownDocument.readableContentTypes
-        XCTAssertEqual(readable.first, .plainText)
-        XCTAssertEqual(readable.suffix(4), [.png, .jpeg, .gif, .pdf])
-        // Whichever app's type the system prefers, and even if it has to make one up, it is for this extension.
+        let markdown = [UTType("net.daringfireball.markdown")].compactMap { $0 }
+        XCTAssertEqual(MarkdownDocument.readableContentTypes, [.plainText] + markdown + [.png, .jpeg, .gif, .pdf])
         for name in types.keys {
-            XCTAssertEqual(lookUp(name)?.tags[.filenameExtension]?.contains(name), true, name)
+            XCTAssertEqual(lookUp(name), UTType(filenameExtension: name), name)
         }
     }
 
