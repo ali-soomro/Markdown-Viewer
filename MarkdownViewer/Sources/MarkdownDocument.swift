@@ -9,6 +9,7 @@ final class MarkdownDocument: ReferenceFileDocument {
         if let md = UTType("net.daringfireball.markdown") { types.append(md) }
         if let md = UTType(filenameExtension: "md") { types.append(md) }
         if let mdown = UTType(filenameExtension: "mdown") { types.append(mdown) }
+        if let mkd = UTType(filenameExtension: "mkd") { types.append(mkd) }
         if let markdown = UTType(filenameExtension: "markdown") { types.append(markdown) }
         return types
     }

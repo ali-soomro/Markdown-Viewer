@@ -19,6 +19,8 @@
 		B0000000000000000000B104 /* WebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A004 /* WebView.swift */; };
 		B0000000000000000000B105 /* FileWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A005 /* FileWatcher.swift */; };
 		B0000000000000000000B110 /* Resources in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A011 /* Resources */; };
+		B0000000000000000000B111 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A012 /* AppIcon.icns */; };
+		B0000000000000000000B112 /* Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A010 /* Info.plist */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -193,6 +195,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				B0000000000000000000B110 /* Resources in Resources */,
+				B0000000000000000000B111 /* AppIcon.icns in Resources */,
+				B0000000000000000000B112 /* Info.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
