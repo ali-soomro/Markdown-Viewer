@@ -69,8 +69,10 @@ final class RecordingCoordinator: WebView.Coordinator {
     private(set) var renders = 0
     /// How many decisions were made before the template had finished loading.
     private(set) var decisionsBeforeFinish: Int?
-    /// The address of a frame that is there before anything else in the page, which cannot finish loading without it.
+    /// The address of a frame that is there before anything else in the page.
     var firstFrame: String?
+    /// Tells the frame the decision, which has to wait for this. Until then, the page cannot finish loading.
+    private(set) var releaseFirstFrame: (() -> Void)?
 
     override weak var webView: WKWebView? {
         didSet {
@@ -89,7 +91,11 @@ final class RecordingCoordinator: WebView.Coordinator {
     override func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         super.webView(webView, decidePolicyFor: navigationAction) { policy in
             self.decisions.append((navigationAction.request.url, policy))
-            decisionHandler(policy)
+            if navigationAction.targetFrame?.isMainFrame == false && self.firstFrame != nil {
+                self.releaseFirstFrame = { decisionHandler(policy) }
+            } else {
+                decisionHandler(policy)
+            }
         }
     }
 

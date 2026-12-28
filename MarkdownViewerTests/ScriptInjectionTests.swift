@@ -129,6 +129,9 @@ final class ScriptInjectionTests: XCTestCase {
         for destination in ["about:blank", "http://127.0.0.1/", folder.absoluteString] {
             let coordinator = RecordingCoordinator()
             let page = PageHost(WebView(markdown: redirect(to: destination), baseDirectory: folder, newCoordinator: { coordinator }))
+            // The page is rendered once more when it has loaded. Wait until that has drawn the diagram and tried to redirect.
+            for _ in 0..<1500 where coordinator.decisionsBeforeFinish == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+            try await page.wait(until: "document.querySelector('#content .mermaid svg') && !document.querySelector('.mermaid-src')", timeout: 30)
             for _ in 0..<500 where coordinator.decisions.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
             try await Task.sleep(nanoseconds: 500_000_000) // An allowed navigation shows its page only a while after.
             XCTAssertEqual(coordinator.decisions.first?.policy, .allow, "The template")
@@ -146,14 +149,21 @@ final class ScriptInjectionTests: XCTestCase {
 
     func testAnotherLoadIsRefusedWhileTheTemplateIsLoading() async throws {
         let coordinator = RecordingCoordinator()
-        coordinator.firstFrame = "http://127.0.0.1/"
+        coordinator.firstFrame = "http://127.0.0.1/frame"
         let page = PageHost(WebView(markdown: "start", baseDirectory: nil, newCoordinator: { coordinator }))
-        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 30)
+        for _ in 0..<500 where coordinator.releaseFirstFrame == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await page.wait(until: "document.querySelector('#content p')", timeout: 30)
+        try await page.evaluate("location.href = 'http://127.0.0.1/page'; 0")
+        for _ in 0..<500 where coordinator.decisions.count < 3 { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNil(coordinator.decisionsBeforeFinish, "The page has finished loading already, so this proves nothing")
+        XCTAssertEqual(coordinator.decisions.map(\.policy), [.allow, .cancel, .cancel])
+        XCTAssertEqual(coordinator.decisions.dropFirst().map(\.url?.absoluteString), ["http://127.0.0.1/frame", "http://127.0.0.1/page"])
+
+        try XCTUnwrap(coordinator.releaseFirstFrame)()
         for _ in 0..<500 where coordinator.decisionsBeforeFinish == nil { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertEqual(coordinator.decisionsBeforeFinish, 2, "The other load came too late, so this proves nothing")
-        XCTAssertEqual(coordinator.decisions.map(\.policy), [.allow, .cancel])
-        XCTAssertEqual(coordinator.decisions.last?.url?.absoluteString, coordinator.firstFrame)
+        XCTAssertEqual(coordinator.decisionsBeforeFinish, 3)
         XCTAssertEqual(coordinator.commits, 1, "Only the template")
+        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'")
     }
 
     /// The first render can come before loading has finished, so that must not matter.
