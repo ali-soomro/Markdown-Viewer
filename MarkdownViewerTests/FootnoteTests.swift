@@ -15,6 +15,13 @@ final class FootnoteTests: XCTestCase {
 
             - [^3]: One
               [^4]: Two
+
+            > [
+            > ^5]: Three
+
+            Claim[^5] and [ref].
+
+            [ref]: second.md
             """)
         XCTAssertEqual(html, """
             <p>Claim[^1][^2] and <a href="page.md">link</a>.</p>
@@ -26,6 +33,11 @@ final class FootnoteTests: XCTestCase {
             [^4]: Two
             </li>
             </ul>
+            <blockquote>
+            <p>[
+            ^5]: Three</p>
+            </blockquote>
+            <p>Claim[^5] and <a href="page.md">ref</a>.</p>
             """)
     }
 
