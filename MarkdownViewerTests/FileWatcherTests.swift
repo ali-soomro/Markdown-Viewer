@@ -355,29 +355,25 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(shownEmpty, [[], [""]])
     }
 
-    /// A watcher that waits for a pause between the changes would report nothing here. A busy computer can cause a pause, and
-    /// then the count starts again. A single report can still be from that pause, but a second one cannot.
+    /// One program keeps writing, and the file also changes right before each look at it, so no two looks find the same. A
+    /// watcher that waits for a pause, or for the same version twice, would report nothing here.
     func testAFileThatIsWrittenWithoutAPauseIsShownMeanwhile() async throws {
         let watcher = FileWatcher(), handle = try FileHandle(forWritingTo: file), lock = NSLock()
-        var reports = 0, isOver = false
+        var isOver = false
         defer { lock.withLock { isOver = true } }
-        let isShown = expectation(description: "Two reports without a pause between the changes")
-        watcher.start(url: file) { _ in lock.withLock { reports += 1 } }
-        DispatchQueue(label: "Writer", qos: .userInteractive).async {
-            var last = ContinuousClock.now, isDone = false
-            while !isDone && lock.withLock({ !isOver }) {
-                usleep(10_000)
+        watcher.steps.look = { path in
+            lock.withLock {
                 handle.write(Data("x".utf8))
-                let now = ContinuousClock.now, wasPause = now - last > .milliseconds(40)
-                last = now
-                isDone = lock.withLock {
-                    if wasPause { reports = 0 }
-                    return reports >= 2
-                }
+                return FileVersion(path: path)
             }
-            if isDone { isShown.fulfill() }
         }
-        await fulfillment(of: [isShown], timeout: 60)
+        DispatchQueue(label: "Writer", qos: .userInteractive).async {
+            while lock.withLock({ handle.write(Data("x".utf8)); return !isOver }) { usleep(10_000) }
+        }
+        var seen: [String] = []
+        watcher.start(url: file) { seen.append($0) }
+        try await wait { seen.count >= 2 }
+        XCTAssertGreaterThanOrEqual(seen.count, 2)
     }
 
     func testAFileThatKeepsChangingIsShownAtEveryThirdCheck() async throws {
