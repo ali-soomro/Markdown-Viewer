@@ -195,7 +195,7 @@
     keepInPlace(null);
   }
 
-  let blockHTML = []; // the HTML of each block, before diagrams are drawn
+  let blockTexts = []; // what each block is compared by, before diagrams are drawn
   // Until all diagrams are drawn: the block that stays, its distance from the top of the window, and the scroll position.
   let reading = null;
   function keepInPlace(newReading) {
@@ -220,20 +220,27 @@
     // page, only for now.
     const isWaiting = reading?.y === y && reading.top < 0;
     const isAtTop = y <= 0 && !isWaiting, isAtEnd = !isAtTop && y >= max - 1 && !isWaiting;
-    const oldBlocks = currentBlocks(), oldHTML = blockHTML;
-    const visible = oldBlocks.map((block, index) => ({ index, rect: block.getBoundingClientRect() }))
+    const oldBlocks = currentBlocks(), oldTexts = blockTexts;
+    const visible = oldBlocks.map((block, index) => ({ index, rect: placeOf(block) }))
       .filter(({ rect }) => !isAtTop && !isAtEnd && rect.bottom >= 1 && rect.top <= document.documentElement.clientHeight - 1);
     if (isWaiting) {
       visible.unshift({ index: oldBlocks.indexOf(reading.block), rect: { top: reading.top } });
     }
     fn();
     const newBlocks = currentBlocks();
-    blockHTML = newBlocks.map(htmlWithoutIds);
-    const newIndex = blockFinder(oldHTML, blockHTML);
+    blockTexts = newBlocks.map(textToCompare);
+    const newIndex = blockFinder(oldTexts, blockTexts);
     const kept = visible.find(({ index }) => newIndex(index) >= 0);
     keepInPlace(kept ? { block: newBlocks[newIndex(kept.index)], top: kept.rect.top } : null);
     if (reading) scrollToReading();
     else window.scrollTo(0, isAtEnd ? endOfPage() : Math.round(ratio * endOfPage()));
+  }
+
+  // An item ends where the first list in it begins, because the items of that are blocks too.
+  function placeOf(block) {
+    const { top, bottom } = block.getBoundingClientRect();
+    const list = block.matches('li') && block.querySelector('ul, ol');
+    return { top, bottom: list ? list.getBoundingClientRect().top : bottom };
   }
 
   // Unlike the height of the window, this leaves out a scroll bar that is always shown.
@@ -241,12 +248,17 @@
     return document.documentElement.scrollHeight - document.documentElement.clientHeight;
   }
 
-  // Only headings have ids. The number in that of a repeated heading changes with the headings above it.
-  function htmlWithoutIds(block) {
-    if (!block.id && !block.querySelector('[id]')) return block.outerHTML;
+  // The HTML of a block without what is not its own: the number in the id of a repeated heading, which changes with the
+  // headings above it, and the lists in an item, whose items are blocks too. Only headings have ids. Lists and tables are
+  // no blocks, so each item and row tells its kind, and the first one that a list or table begins there.
+  function textToCompare(block) {
+    const isPart = block.matches('li, tr');
+    const start = isPart ? block.parentElement.tagName + (block.previousElementSibling ? ' ' : ' first ') : '';
+    if (!block.id && !block.querySelector(isPart ? '[id], ul, ol' : '[id]')) return start + block.outerHTML;
     const copy = block.cloneNode(true);
     for (const heading of [copy, ...copy.querySelectorAll('[id]')]) heading.removeAttribute('id');
-    return copy.outerHTML;
+    if (isPart) copy.querySelectorAll('ul, ol').forEach(list => list.remove());
+    return start + copy.outerHTML;
   }
 
   // Finds the new index of an old block. The end of the document comes first, because all text after a block that is

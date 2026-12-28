@@ -58,6 +58,28 @@ final class ReadingPositionTests: XCTestCase {
         }
     }
 
+    /// All items say the same, so only their place in the list tells them apart.
+    func testEqualItemsStay() async throws {
+        let page = try await openPage()
+        func items(_ line: String, _ count: Int) -> String { String(repeating: line + "\n", count: count) }
+        let nested = Self.above + "1. Parent\n" + items("   1. Same", 100), bullets = Self.above + items("- Same", 100) + "\n"
+        for (name, old, new, selector, index) in [
+            ("added to a nested list", nested, nested + items("   1. Added", 25), "li li", 50),
+            ("another kind of list after it", bullets + Self.below, bullets + items("1. Same", 25) + "\n" + Self.below, "li", 90),
+        ] {
+            let places = try await page.evaluate("""
+                var item = () => document.querySelectorAll('#content \(selector)')[\(index)].getBoundingClientRect().top;
+                render(\(quoted(old)));
+                scrollTo(0, scrollY + item());
+                var before = item();
+                render(\(quoted(new)));
+                [before, item()]
+                """) as? [Double] ?? []
+            XCTAssertEqual(places.first ?? 99, 0, accuracy: 1.5, name)
+            XCTAssertEqual(places.last ?? 99, 0, accuracy: 1.5, name)
+        }
+    }
+
     /// The first block in the window is edited or removed, so the next one stays.
     func testTheNextTextStaysIfTheFirstIsGone() async throws {
         let page = try await openPage()
@@ -223,12 +245,12 @@ final class ReadingPositionTests: XCTestCase {
         try await holdDiagrams(page)
         try await page.evaluate("scrollTo(0, scrollY + place('Read this.') - 5); render(\(quoted(Self.added + old)))")
         try await page.wait(until: "held.length === 1", timeout: 60)
-        try await page.evaluate("render(\(quoted("More.\n\n" + Self.added + old))); held[0]()")
+        // Something above gets higher, which only the newer diagram may correct.
+        try await page.evaluate("render(\(quoted("More.\n\n" + Self.added + old))); document.body.style.paddingTop = '132px'; var y = scrollY; held[0]()")
         try await page.wait(until: "held.length === 2", timeout: 60)
         try await waitForFrames(page)
-        let state = try await page.evaluate("[document.querySelectorAll('#content .mermaid svg').length, place('Read this.')]") as? [Double] ?? []
-        XCTAssertEqual(state.first, 0)
-        XCTAssertEqual(state.last ?? 0, 5, accuracy: 1.5)
+        let state = try await page.evaluate("[document.querySelectorAll('#content .mermaid svg').length, scrollY - y]") as? [Double]
+        XCTAssertEqual(state, [0, 0])
         try await page.evaluate("held[1]()")
         try await waitUntilDrawn(page, count: 1)
         let top = try await page.evaluate("place('Read this.')") as? Double
