@@ -2,7 +2,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 final class MarkdownDocument: ReferenceFileDocument {
-    typealias Snapshot = String
+    /// This is a viewer: saving would replace the file with a re-encoded copy of the decoded text. Without snapshots,
+    /// there is nothing to save.
+    typealias Snapshot = Never
 
     static var readableContentTypes: [UTType] {
         var types: [UTType] = [.plainText]
@@ -27,16 +29,30 @@ final class MarkdownDocument: ReferenceFileDocument {
         self.text = TextDecoder.decode(data)
     }
 
-    func snapshot(contentType: UTType) throws -> String { text }
+    func snapshot(contentType: UTType) throws -> Never { throw CocoaError(.fileWriteNoPermission) }
 
-    func fileWrapper(snapshot: String, configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: Data(snapshot.utf8))
-    }
+    func fileWrapper(snapshot: Never, configuration: WriteConfiguration) throws -> FileWrapper {}
 
     func reload(from url: URL) {
         guard let data = try? Data(contentsOf: url) else { return }
         let str = TextDecoder.decode(data)
         if !str.hasSameScalars(as: text) { text = str }
+    }
+}
+
+extension NSDocument {
+    /// The error from `MarkdownDocument` is not enough: when a save replaces a file, AppKit can delete that file before
+    /// it asks for the new contents. Every save to a place that the user picks goes through this method, also the one
+    /// that closing an unsaved copy offers. SwiftUI makes the documents, so replace the method for all of them.
+    static func refuseEverySave() {
+        guard let refusal = class_getInstanceMethod(self, #selector(refuse(_:ofType:for:completionHandler:))) else { return }
+        class_replaceMethod(NSDocument.self, #selector(save(to:ofType:for:completionHandler:)),
+                            method_getImplementation(refusal), method_getTypeEncoding(refusal))
+    }
+
+    @objc private func refuse(_ url: URL, ofType typeName: String, for saveOperation: SaveOperationType,
+                              completionHandler: @escaping (Error?) -> Void) {
+        completionHandler(CocoaError(.fileWriteNoPermission))
     }
 }
 

@@ -156,4 +156,8 @@ private final class PageView: WKWebView {
         super.willOpenMenu(menu, with: event)
         menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
     }
+
+    /// Typing in a field on the page would otherwise add undo steps to the document, which mark it as edited, and
+    /// closing it would then try to save it.
+    override var undoManager: UndoManager? { nil }
 }
