@@ -196,7 +196,8 @@
   }
 
   let blockTexts = []; // what each block is compared by, before diagrams are drawn
-  // Until all diagrams are drawn: the block that stays, its distance from the top of the window, and the scroll position.
+  // Until all diagrams are drawn: the block that stays and its distance from the top of the window, or else the share of the
+  // page above the window, and the scroll position.
   let reading = null;
   function keepInPlace(newReading) {
     reading = newReading;
@@ -215,11 +216,11 @@
   function preserveScroll(fn) {
     const y = window.scrollY;
     const max = endOfPage();
-    const ratio = max > 0 ? y / max : 0;
+    const isAtTop = y <= 0, isAtEnd = !isAtTop && y >= max - 1;
     // While diagrams are drawn, their short source can leave the block above the window, and the window at an end of the
     // page, only for now.
-    const isWaiting = reading?.y === y && reading.top < 0;
-    const isAtTop = y <= 0 && !isWaiting, isAtEnd = !isAtTop && y >= max - 1 && !isWaiting;
+    const isWaiting = reading?.block && reading.y === y && (reading.top < 0 || y >= max - 1);
+    const share = isAtTop ? 0 : isAtEnd ? 1 : y / max;
     const oldBlocks = currentBlocks(), oldTexts = blockTexts;
     const visible = oldBlocks.map((block, index) => ({ index, rect: placeOf(block) }))
       .filter(({ rect }) => !isAtTop && !isAtEnd && rect.bottom >= 1 && rect.top <= document.documentElement.clientHeight - 1);
@@ -231,15 +232,14 @@
     blockTexts = newBlocks.map(textToCompare);
     const newIndex = blockFinder(oldTexts, blockTexts);
     const kept = visible.find(({ index }) => newIndex(index) >= 0);
-    keepInPlace(kept ? { block: newBlocks[newIndex(kept.index)], top: kept.rect.top } : null);
-    if (reading) scrollToReading();
-    else window.scrollTo(0, isAtEnd ? endOfPage() : Math.round(ratio * endOfPage()));
+    keepInPlace(kept ? { block: newBlocks[newIndex(kept.index)], top: kept.rect.top } : { share });
+    scrollToReading();
   }
 
   // An item ends where the first list in it begins, because the items of that are blocks too.
   function placeOf(block) {
     const { top, bottom } = block.getBoundingClientRect();
-    const list = block.matches('li') && block.querySelector('ul, ol');
+    const list = block.matches('li') && block.querySelector(':is(ul, ol):not(.mermaid *)');
     return { top, bottom: list ? list.getBoundingClientRect().top : bottom };
   }
 
@@ -250,29 +250,27 @@
 
   // The HTML of a block without what is not its own: the number in the id of a repeated heading, which changes with the
   // headings above it, and the lists in an item, whose items are blocks too. Only headings have ids. Lists and tables are
-  // no blocks, so each item and row tells its kind, and the first one that a list or table begins there.
+  // no blocks, so each item tells the kind of its list, and the first one that a list begins there.
   function textToCompare(block) {
-    const isPart = block.matches('li, tr');
-    const start = isPart ? block.parentElement.tagName + (block.previousElementSibling ? ' ' : ' first ') : '';
-    if (!block.id && !block.querySelector(isPart ? '[id], ul, ol' : '[id]')) return start + block.outerHTML;
     const copy = block.cloneNode(true);
     for (const heading of [copy, ...copy.querySelectorAll('[id]')]) heading.removeAttribute('id');
-    if (isPart) copy.querySelectorAll('ul, ol').forEach(list => list.remove());
-    return start + copy.outerHTML;
+    if (!block.matches('li')) return copy.outerHTML;
+    copy.querySelectorAll('ul, ol').forEach(list => list.replaceWith('\0')); // Markdown never has this character.
+    const text = copy.innerHTML.replaceAll('\0\n', '').trimEnd(); // without the line breaks around the lists
+    return block.parentElement.tagName + (block.previousElementSibling ? ' ' : ' first ') + text;
   }
 
   // Finds the new index of an old block. The end of the document comes first, because all text after a block that is
   // unchanged from there on is the same too. Between two changes, only text that occurs once can be recognized.
   function blockFinder(old, now) {
-    const shorter = Math.min(old.length, now.length);
     let start = 0, end = 0;
-    while (start < shorter && old[start] === now[start]) start++;
-    while (end < shorter && old[old.length - 1 - end] === now[now.length - 1 - end]) end++;
+    while (start < old.length && old[start] === now[start]) start++;
+    while (end < old.length && old[old.length - 1 - end] === now[now.length - 1 - end]) end++;
     const oldPlaces = placesOfUnique(old), newPlaces = placesOfUnique(now);
     return index => {
       if (index >= old.length - end) return index + now.length - old.length;
       if (index < start) return index;
-      return oldPlaces.get(old[index]) >= 0 ? newPlaces.get(old[index]) ?? -1 : -1;
+      return oldPlaces.get(old[index]) >= 0 ? newPlaces.get(old[index]) : -1;
     };
   }
 
@@ -283,8 +281,9 @@
   }
 
   function scrollToReading() {
-    const top = window.scrollY + reading.block.getBoundingClientRect().top;
-    window.scrollTo(window.scrollX, Math.round(top - reading.top));
+    const { block, top, share } = reading;
+    const y = block ? window.scrollY + block.getBoundingClientRect().top - top : share * endOfPage();
+    window.scrollTo(window.scrollX, Math.round(y));
     reading.y = window.scrollY;
   }
 

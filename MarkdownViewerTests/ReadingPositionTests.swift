@@ -16,7 +16,7 @@ final class ReadingPositionTests: XCTestCase {
         let (above, below, added, same) = (Self.above, Self.below, Self.added, Self.same)
         let read = "Read this.\n\n"
         let repeated = same + read + same + read + same
-        let fixed = "## Fixed\n\nA bug.\n\n> ## Quoted\n\n"
+        let fixed = "## Fixed\n\nA bug.\n\n> ## Quoted\n\n- ## Listed\n\n"
         let cases = [
             ("added above", above + read + below, added + above + read + below),
             ("removed above", added + above + read + below, above + read + below),
@@ -45,6 +45,8 @@ final class ReadingPositionTests: XCTestCase {
             ("list", "", { "- Item \($0)" }),
             ("numbers", "", { "1. Item \($0)" }),
             ("nested", "- Parent\n", { "  - Item \($0)" }),
+            ("nested numbers", "- Parent\n", { "  1. Item \($0)" }),
+            ("quote", "> Quote\n>\n", { "> - Item \($0)" }),
             ("table", "| Name |\n| --- |\n", { "| Item \($0) |" }),
         ]
         let page = try await openPage()
@@ -62,9 +64,18 @@ final class ReadingPositionTests: XCTestCase {
     func testEqualItemsStay() async throws {
         let page = try await openPage()
         func items(_ line: String, _ count: Int) -> String { String(repeating: line + "\n", count: count) }
-        let nested = Self.above + "1. Parent\n" + items("   1. Same", 100), bullets = Self.above + items("- Same", 100) + "\n"
+        let table = Self.above + "| Same |\n| --- |\n" + items("| Same |", 100), bullets = Self.above + items("- Same", 100) + "\n"
+        let nested = ["1.", "-"].map { Self.above + "\($0) Parent\n" + items("   \($0) Same", 100) }
+        func loose(_ list: String) -> String { // Each item has two paragraphs, and one of them maybe a list in between.
+            Self.above + items("- Same\n\n  After\n", 29) + "- Same\n\n" + list + "  After\n\n" + items("- Same\n\n  After\n", 30) + Self.below
+        }
         for (name, old, new, selector, index) in [
-            ("added to a nested list", nested, nested + items("   1. Added", 25), "li li", 50),
+            ("added to a nested numbered list", nested[0], nested[0] + items("   1. Added", 25), "li li", 50),
+            ("added to a nested bulleted list", nested[1], nested[1] + items("   - Added", 25), "li li", 50),
+            ("first inner list", bullets + Self.below, Self.above + items("- Same", 50) + items("  - Added", 25) + items("- Same", 50) + "\n" + Self.below, "li", 49),
+            ("text after the inner list", loose(""), loose("  - Added\n\n"), "li", 29),
+            ("added to a table", table, table + items("| Added |", 25), "tr", 50),
+            ("the same kind of list after it", bullets + Self.below, bullets + items("* Same", 25) + "\n" + Self.below, "li", 50),
             ("another kind of list after it", bullets + Self.below, bullets + items("1. Same", 25) + "\n" + Self.below, "li", 90),
         ] {
             let places = try await page.evaluate("""
@@ -83,8 +94,14 @@ final class ReadingPositionTests: XCTestCase {
     /// The first block in the window is edited or removed, so the next one stays.
     func testTheNextTextStaysIfTheFirstIsGone() async throws {
         let page = try await openPage()
-        for (name, new) in [("edited", "```\nOne\nTwo\nThree\nFour\n```\n\n"), ("removed", "")] {
-            let moved = try await reload(page, from: Self.above + "```\nOne\nTwo\n```\n\n" + "Read this.\n\n" + Self.below,
+        for (name, old, new) in [
+            ("edited", "```\nOne\nTwo\n```\n\n", "```\nOne\nTwo\nThree\nFour\n```\n\n"),
+            ("removed", "```\nOne\nTwo\n```\n\n", ""),
+            ("line break", "One\nTwo\n\n", "One  \nTwo\n\n"),
+            ("heading level", "###### Title\n\n", "# Title\n\n"),
+            ("copied", "Once.\n\n", "New.\n\nOnce.\n\nNew.\n\nOnce.\n\nNew.\n\n"),
+        ] {
+            let moved = try await reload(page, from: Self.above + old + "Read this.\n\n" + Self.below,
                                          to: Self.above + new + "Read this.\n\n" + Self.below, reading: "Read this.", at: 40)
             XCTAssertLessThan(moved, 1.5, name)
         }
@@ -168,18 +185,24 @@ final class ReadingPositionTests: XCTestCase {
 
     func testTheTopOfThePageStays() async throws {
         let page = try await openPage()
-        let state = try await page.evaluate("""
-            render(\(quoted(Self.above)));
-            scrollTo(0, 0);
-            render(\(quoted(Self.added + Self.above)));
-            var atOnce = scrollY;
-            scrollTo(0, 100);
-            [atOnce, scrollY]
-            """) as? [Int]
-        XCTAssertEqual(state, [0, 100])
-        try await waitForFrames(page)
-        let position = try await page.evaluate("scrollY")
-        XCTAssertEqual(position as? Int, 100, "Scrolling right after the reload should not be undone")
+        for old in [Self.above, "Short.\n\n"] {
+            let state = try await page.evaluate("""
+                render(\(quoted(old)));
+                scrollTo(0, 0);
+                render(\(quoted(Self.added + Self.above)));
+                var atOnce = scrollY;
+                scrollTo(0, 1);
+                var before = place('Added 1.');
+                render(\(quoted("New.\n\n" + Self.added + Self.above)));
+                var moved = place('Added 1.') - before;
+                scrollTo(0, 100);
+                [atOnce, moved, scrollY]
+                """) as? [Double]
+            XCTAssertEqual(state, [0, 0, 100])
+            try await waitForFrames(page)
+            let position = try await page.evaluate("scrollY")
+            XCTAssertEqual(position as? Int, 100, "Scrolling right after the reload should not be undone")
+        }
     }
 
     /// The first save removes so much that the page is at its top. The second one comes while a diagram is drawn.
@@ -213,11 +236,12 @@ final class ReadingPositionTests: XCTestCase {
             scrollTo(50, scrollY + place('Read this.') - 5);
             var end = Array.from(document.querySelectorAll('#content .mermaid')).pop().getBoundingClientRect().bottom;
             render(\(quoted(Self.added + old)));
+            scrollTo(60, scrollY);
             """)
         try await waitUntilDrawn(page, count: 3)
         let state = try await page.evaluate("[place('Read this.'), scrollX, end]") as? [Double] ?? []
         XCTAssertEqual(state.first ?? 0, 5, accuracy: 1.5)
-        XCTAssertEqual(state.dropFirst().first, 50, "The sideways position should stay too")
+        XCTAssertEqual(state.dropFirst().first, 60, "The sideways position should stay too")
         XCTAssertLessThan(state.last ?? 0, 1, "All diagrams should be above the window")
     }
 
@@ -266,7 +290,7 @@ final class ReadingPositionTests: XCTestCase {
             document.body.style.minWidth = '3000px';
             render(\(quoted(old)));
             var end = () => document.documentElement.scrollHeight - document.documentElement.clientHeight;
-            scrollTo(0, end() - 5);
+            scrollTo(0, end() - 2);
             var before = place('Below 60.');
             render(\(quoted(old + Self.added)));
             var after = place('Below 60.');
@@ -278,16 +302,23 @@ final class ReadingPositionTests: XCTestCase {
         XCTAssertEqual(state.dropFirst().first ?? 99, 0, accuracy: 1.5)
         XCTAssertEqual(state.last, 0, "The very end should stay the very end")
 
-        // The only text that stays is behind the scroll bar, so it is not visible.
-        let hidden = try await page.evaluate("""
-            render(\(quoted(Self.above + "Keep.\n\n" + Self.below)));
-            scrollTo(0, scrollY + place('Keep.') - document.documentElement.clientHeight - 5);
-            var share = scrollY / end();
-            render(\(quoted(Self.text("Other", 1...150) + "Keep.\n\n" + Self.text("Different", 1...20))));
-            [scrollY - share * end(), place('Keep.') - document.documentElement.clientHeight]
-            """) as? [Double] ?? []
-        XCTAssertEqual(hidden.first ?? 99, 0, accuracy: 1)
-        XCTAssertGreaterThan(abs(hidden.last ?? 0), 100, "Both ways should lead to different places")
+        // The only text that stays is at an edge of the window.
+        for (top, isKept) in [("1.25 - height", true), ("0.75 - height", false), ("clientHeight - 1.25", true), ("clientHeight - 0.75", false)] {
+            let places = try await page.evaluate("""
+                var content = document.getElementById('content');
+                content.style.transform = '';
+                render(\(quoted(Self.above + "Keep.\n\n" + Self.below)));
+                var { clientHeight } = document.documentElement, { height } = content.querySelector('p').getBoundingClientRect();
+                scrollTo(0, scrollY + place('Keep.') - (\(top)));
+                content.style.transform = `translateY(${\(top) - place('Keep.')}px)`;
+                var share = scrollY / end(), before = place('Keep.');
+                render(\(quoted(Self.text("Other", 1...150) + "Keep.\n\n" + Self.text("Different", 1...20))));
+                [before - (\(top)), place('Keep.') - before, scrollY - share * end()]
+                """) as? [Double] ?? []
+            XCTAssertEqual(places.first ?? 99, 0, accuracy: 0.1, top)
+            XCTAssertEqual(places.dropFirst().first.map { abs($0) < 1 }, isKept, top)
+            XCTAssertEqual(places.last.map { abs($0) < 1 }, !isKept, top)
+        }
     }
 
     /// WebKit can scroll by itself to keep another text in place, which is not the reader's doing.
@@ -338,12 +369,70 @@ final class ReadingPositionTests: XCTestCase {
         }
     }
 
+    /// The label of this diagram contains a list, but that is not where the item ends.
+    func testADiagramInAnItemStays() async throws {
+        let page = try await openPage()
+        let item = Self.above + "- Item\n\n  " + Self.diagram.replacingOccurrences(of: "\n", with: "\n  ") + "\n\n"
+        try await openDrawn(page, item + Self.below, count: 1)
+        let before = try await page.evaluate("""
+            var diagram = () => document.querySelector('#content .mermaid').getBoundingClientRect();
+            scrollTo(0, scrollY + diagram().bottom - 100);
+            var before = diagram().top;
+            render(\(quoted(Self.added + item + Self.text("Other", 1...60))));
+            before
+            """) as? Double ?? 0
+        try await waitUntilDrawn(page, count: 1)
+        let after = try await page.evaluate("diagram().top") as? Double
+        XCTAssertEqual(after ?? 0, before, accuracy: 1.5)
+    }
+
+    /// The source of a diagram is shorter, so the height of the page changes once more when it is drawn.
+    func testTheEndAndTheShareCountDrawnDiagrams() async throws {
+        let page = try await openPage()
+        let old = Self.above + Self.diagram + Self.below
+        try await openDrawn(page, old, count: 1)
+        try await holdDiagrams(page)
+        try await page.evaluate("document.body.style.minWidth = '3000px'; 0")
+        for (index, (share, new)) in [(1.0, old + Self.added), (0.8, Self.above + Self.diagram + Self.text("Other", 1...60))].enumerated() {
+            try await page.evaluate("scrollTo(50, bottom() * \(share)); render(\(quoted(new)))")
+            try await page.wait(until: "held.length === \(index + 1)", timeout: 60)
+            try await page.evaluate("held[\(index)]()")
+            try await waitUntilDrawn(page, count: 1)
+            let state = try await page.evaluate("[scrollY - bottom() * \(share), scrollX]") as? [Double] ?? []
+            XCTAssertEqual(state.first ?? 99, 0, accuracy: 1, "\(share)")
+            XCTAssertEqual(state.last, 50, "The sideways position should stay too")
+        }
+    }
+
+    /// Without the diagram the page is too short for the place, so after the first save the window shows its end or all of it.
+    func testTheTextNearADiagramStaysAtTheNextSave() async throws {
+        let page = try await openPage()
+        for (old, top) in [(Self.above + "Read this.\n\n" + Self.diagram, 10), (Self.diagram + "Read this.\n\n" + Self.text("Next", 1...8), 330)] {
+            try await openDrawn(page, old, count: 1)
+            let isAtEnd = try await page.evaluate("""
+                scrollTo(0, scrollY + place('Read this.') - \(top));
+                var before = place('Read this.');
+                render(\(quoted("One.\n\n" + old)));
+                var isAtEnd = scrollY === bottom();
+                render(\(quoted("One.\n\nTwo.\n\n" + old)));
+                isAtEnd
+                """) as? Bool
+            XCTAssertEqual(isAtEnd, true)
+            try await waitUntilDrawn(page, count: 1)
+            let places = try await page.evaluate("[before, place('Read this.')]") as? [Double] ?? []
+            XCTAssertEqual(places.first ?? 99, Double(top), accuracy: 1.5)
+            XCTAssertEqual(places.last ?? 99, Double(top), accuracy: 1.5)
+        }
+    }
+
     /// The page is so short without the diagram that the window shows all of it.
     func testADiagramInAShortDocumentStays() async throws {
         let page = try await openPage()
-        let old = Self.diagram + "[Top](#)\n\n"
+        let old = Self.diagram + "[Top](#) [Missing](#missing)\n\n"
         for (name, script, expected) in [("reload", "", 50), ("two reloads", "render(__lastMarkdown + 'More.');", 50),
-                                         ("jump", "document.querySelector('#content a').click();", 0)] {
+                                         ("jump", "document.querySelector('#content a').click();", 0),
+                                         ("another diagram", "render(__lastMarkdown.replace('--> F', '--> G'));", 0),
+                                         ("no jump", "document.querySelector('#content a + a').click();", 50)] {
             try await openDrawn(page, old, count: 1)
             let state = try await page.evaluate("""
                 scrollTo(0, 50);
@@ -394,15 +483,18 @@ final class ReadingPositionTests: XCTestCase {
     func testDiagramsDoNotUndoScrolling() async throws {
         let page = try await openPage()
         let old = Self.above + "Read this.\n\n" + Self.below + Self.diagram
-        try await openDrawn(page, old, count: 1)
-        try await page.evaluate("""
-            scrollTo(0, scrollY + place('Read this.'));
-            render(\(quoted(Self.added + old)));
-            scrollTo(0, scrollY + place('Read this.') + 300);
-            """)
-        try await waitUntilDrawn(page, count: 1)
-        let top = try await page.evaluate("place('Read this.')") as? Double
-        XCTAssertEqual(top ?? 0, -300, accuracy: 1.5)
+        for script in ["", "render(__lastMarkdown + 'More.');"] {
+            try await openDrawn(page, old, count: 1)
+            try await page.evaluate("""
+                scrollTo(0, scrollY + place('Read this.') + 5);
+                render(\(quoted(Self.added + old)));
+                scrollTo(0, scrollY + place('Read this.') + 300);
+                \(script)
+                """)
+            try await waitUntilDrawn(page, count: 1)
+            let top = try await page.evaluate("place('Read this.')") as? Double
+            XCTAssertEqual(top ?? 0, -300, accuracy: 1.5, script)
+        }
     }
 
     private func openDrawn(_ page: PageHost, _ markdown: String, count: Int) async throws {
