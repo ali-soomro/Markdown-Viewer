@@ -27,7 +27,6 @@ struct ContentView: View {
         WebView(markdown: document.text, baseDirectory: folder, recovery: recovery)
             .id(PageID(folder: folder, number: recovery.pages))
             .onReceive(document.$text) { recovery.show($0) } // at once, unlike onChange
-            .onChange(of: folder) { recovery.startAgain() }
             .frame(minWidth: 480, minHeight: 320)
             .navigationTitle(fileURL?.lastPathComponent ?? "Markdown")
             .onAppear { startWatching() }
@@ -47,17 +46,24 @@ struct ContentView: View {
 class PageRecovery: ObservableObject {
     /// How many new pages were needed.
     @Published private(set) var pages = 0
-    /// SwiftUI makes a new page before it lets go of the old one, whose process does not matter any more.
-    weak var newestPage: WebView.Coordinator?
     private(set) var text: String?
+    private var folder: URL?
+    private weak var page: WebView.Coordinator?
     private var recentEnds: [ContinuousClock.Instant] = []
     private var hasGivenUp: Bool { recentEnds.count > 3 }
     private let now: () -> ContinuousClock.Instant
 
     init(now: @escaping () -> ContinuousClock.Instant = { .now }) { self.now = now }
 
-    func processEnded(of page: WebView.Coordinator) {
-        guard page === newestPage, !hasGivenUp else { return }
+    /// SwiftUI makes a new page before it lets go of the old one, which must not do anything from now on.
+    func use(_ newPage: WebView.Coordinator, in newFolder: URL?) {
+        page?.isRetired = true
+        if newFolder != folder { recentEnds = [] }
+        (page, folder) = (newPage, newFolder)
+    }
+
+    func processEnded() {
+        guard !hasGivenUp else { return }
         let time = now()
         recentEnds = recentEnds.filter { time - $0 < .seconds(60) } + [time]
         if !hasGivenUp { pages += 1 }
@@ -67,10 +73,6 @@ class PageRecovery: ObservableObject {
     func show(_ new: String) {
         if let text, text.hasSameScalars(as: new) { return }
         if hasGivenUp { pages += 1 }
-        text = new
-        startAgain()
+        (text, recentEnds) = (new, [])
     }
-
-    /// A move is enough for this, because it makes a new page anyway.
-    func startAgain() { recentEnds = [] }
 }

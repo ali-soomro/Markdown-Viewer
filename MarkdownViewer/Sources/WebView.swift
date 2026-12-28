@@ -30,13 +30,13 @@ struct WebView: NSViewRepresentable, Equatable {
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
         context.coordinator.recovery = recovery
-        recovery?.newestPage = context.coordinator
+        recovery?.use(context.coordinator, in: baseDirectory)
 
         context.coordinator.loadTemplate(for: folder)
         return webView
     }
 
-    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.recovery = nil }
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.isRetired = true }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.pendingMarkdown = markdown
@@ -101,6 +101,8 @@ struct WebView: NSViewRepresentable, Equatable {
         var pendingMarkdown: String?
         var workspace = NSWorkspace.shared
         var recovery: PageRecovery?
+        /// Set when a new page takes the place of this one, or when the window lets go of it.
+        var isRetired = false
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
         /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
@@ -120,7 +122,7 @@ struct WebView: NSViewRepresentable, Equatable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            recovery?.processEnded(of: self)
+            if !isRetired { recovery?.processEnded() }
         }
 
         func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -140,7 +142,7 @@ struct WebView: NSViewRepresentable, Equatable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                follow(url)
+                if !isRetired { follow(url) }
                 decisionHandler(.cancel)
                 return
             }
