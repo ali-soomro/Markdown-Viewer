@@ -34,12 +34,23 @@ private final class ImageRequest: NSObject, WKURLSchemeTask {
     func didFailWithError(_ error: any Error) { isRefused = true }
 }
 
-private final class StoppableWebView: WKWebView {
-    private(set) var wasStopped = false
+/// Writes down what it is asked to do.
+private final class RecordingPage: PageView {
+    private(set) var requests: [String] = []
 
     override func stopLoading() {
-        wasStopped = true
+        requests.append("stop")
         super.stopLoading()
+    }
+
+    override func loadHTMLString(_ html: String, baseURL: URL?) -> WKNavigation? {
+        requests.append(html.isEmpty ? "load nothing" : "load the template")
+        return super.loadHTMLString(html, baseURL: baseURL)
+    }
+
+    override func evaluateJavaScript(_ script: String, completionHandler: (@MainActor @Sendable (Any?, (any Error)?) -> Void)? = nil) {
+        requests.append("run a script")
+        super.evaluateJavaScript(script, completionHandler: completionHandler)
     }
 }
 
@@ -379,16 +390,50 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(late.items.count, 0, "macOS does not show an empty menu")
     }
 
+    func testAnOldPageOnlyLoadsTheEmptyOne() async throws {
+        let coordinator = WebView.Coordinator(), webView = RecordingPage(), questions = QuestionHolder()
+        webView.navigationDelegate = coordinator
+        coordinator.webView = webView
+        coordinator.pendingMarkdown = "[text](about:blank)"
+        coordinator.loadTemplate(for: old)
+        for _ in 0..<1500 where !coordinator.bridgeReady || webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
+        webView.navigationDelegate = questions
+        webView.evaluateJavaScript("document.querySelector('#content a').click()", completionHandler: nil)
+        for _ in 0..<1500 where questions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        let click = try XCTUnwrap(questions.take())
+        coordinator.retire()
+        let requests = webView.requests
+        coordinator.webView(webView, didFinish: coordinator.templateNavigation)
+        XCTAssertEqual(webView.requests, requests, "It should not render any more")
+        coordinator.webView(webView, decidePolicyFor: click.action) {
+            XCTAssertEqual($0, .cancel, "Only the app may load that address")
+            click.decide($0)
+        }
+        for _ in 0..<1500 where questions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        let load = try XCTUnwrap(questions.take())
+        for expected in [WKNavigationActionPolicy.allow, .cancel] { // only once
+            coordinator.webView(webView, decidePolicyFor: load.action) { XCTAssertEqual($0, expected) }
+        }
+        load.decide(.allow)
+    }
+
+    func testAPageWithoutAProcessLoadsNothingWhenItGoes() {
+        let coordinator = WebView.Coordinator(), webView = RecordingPage()
+        coordinator.webView = webView
+        coordinator.webViewWebContentProcessDidTerminate(webView)
+        coordinator.retire()
+        XCTAssertEqual(webView.requests, ["stop"])
+    }
+
     func testAnOldPageDoesNotLoadItsTemplateLate() async throws {
-        let coordinator = WebView.Coordinator(), webView = StoppableWebView(), decisions = QuestionHolder()
+        let coordinator = WebView.Coordinator(), webView = RecordingPage(), decisions = QuestionHolder()
         webView.navigationDelegate = decisions
         coordinator.webView = webView
         coordinator.loadTemplate(for: old)
         for _ in 0..<1500 where decisions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         let load = try XCTUnwrap(decisions.take())
-        XCTAssertFalse(webView.wasStopped)
         coordinator.retire()
-        XCTAssertTrue(webView.wasStopped)
+        XCTAssertEqual(webView.requests, ["load the template", "stop", "load nothing"])
         coordinator.webView(webView, decidePolicyFor: load.action) {
             XCTAssertEqual($0, .cancel)
             load.decide($0)
@@ -439,17 +484,6 @@ final class PageRecoveryTests: XCTestCase {
             }
             XCTAssertEqual(recovery.pages, pages, "\(last)")
         }
-    }
-
-    func testAnEmptyPageGetsNoNewProcessWhenItGoes() async throws {
-        let page = open("text", in: old)
-        try await waitUntilShown("text", from: old, on: page)
-        for end in 1...4 { try await endProcess(of: page, bringsNewPage: end < 4) }
-        let webView = try page.webView
-        update(page, to: "text", in: new)
-        try await waitUntilShown("text", from: new, on: page)
-        XCTAssertEqual(webView.value(forKey: "_webProcessIdentifier") as? Int32, 0)
-        XCTAssertNil(webView.window)
     }
 
     /// The old page can still report its end when the new one is there already.

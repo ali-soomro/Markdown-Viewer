@@ -107,8 +107,8 @@ struct WebView: NSViewRepresentable, Equatable {
         private(set) var isRetired = false
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
-        /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
-        private var expectedTemplate: URL?
+        /// Set while the app waits for WebKit's question about its own load, which it answers only once with yes.
+        private var expectedLoad: URL?
 
         /// Called when a new page takes the place of this one, and when the window lets go of it.
         func retire() {
@@ -118,15 +118,18 @@ struct WebView: NSViewRepresentable, Equatable {
             guard let webView else { return }
             webView.removeFromSuperview() // at once, because the rest has to wait for WebKit
             webView.stopLoading()
+            expectedLoad = nil
             // This ends all scripts and requests of the page, but would also start a new process.
-            if (webView as? PageView)?.hasEnded != true { webView.loadHTMLString("", baseURL: nil) }
+            guard (webView as? PageView)?.hasEnded != true else { return }
+            expectedLoad = URL(string: "about:blank")
+            webView.loadHTMLString("", baseURL: nil)
         }
 
         /// Paths in the document start at its folder.
         func loadTemplate(for folder: URL) {
             templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: folder)
             // WebKit can write the address in another way, for example without "..", and will ask about that.
-            expectedTemplate = webView?.url ?? folder
+            expectedLoad = webView?.url ?? folder
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -156,18 +159,15 @@ struct WebView: NSViewRepresentable, Equatable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard !isRetired else {
-                return decisionHandler(navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
-            }
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                follow(url)
+                if !isRetired { follow(url) }
                 decisionHandler(.cancel)
                 return
             }
             // Any other page would run without the template's content security policy.
-            let isAllowed = expectedTemplate != nil && navigationAction.targetFrame?.isMainFrame == true
-                && navigationAction.request.url == expectedTemplate
-            if isAllowed { expectedTemplate = nil }
+            let isAllowed = expectedLoad != nil && navigationAction.targetFrame?.isMainFrame == true
+                && navigationAction.request.url == expectedLoad
+            if isAllowed { expectedLoad = nil }
             decisionHandler(isAllowed ? .allow : .cancel)
         }
 
@@ -186,7 +186,7 @@ struct WebView: NSViewRepresentable, Equatable {
     }
 }
 
-private final class PageView: WKWebView {
+class PageView: WKWebView {
     private var keyboard: NSKeyValueObservation?
     /// The menu would stay on the screen, even without the page.
     private weak var openMenu: NSMenu?
