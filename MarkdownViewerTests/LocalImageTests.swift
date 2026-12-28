@@ -99,10 +99,22 @@ final class LocalImageTests: XCTestCase {
         try await waitForWidths([7], on: PageHost(markdown: "![](\(folder.path(percentEncoded: true))a.png)"))
     }
 
-    func testImagesAreShownIfTheAddressOfTheFolderNamesThisComputer() async throws {
+    func testTheAddressOfTheFolderCanBeWrittenInOtherWays() async throws {
         try write(png(width: 7), to: "a.png")
-        let address = folder.absoluteString.replacingOccurrences(of: "file://", with: "file://localhost")
-        try await waitForWidths([7], on: PageHost(markdown: "![](a.png)", baseDirectory: URL(string: address)))
+        let path = folder.path(percentEncoded: true)
+        for start in ["file://localhost", "file://%6cocalHost", "FILE://", "file:"] {
+            try await waitForWidths([7], on: PageHost(markdown: "![](a.png)", baseDirectory: try XCTUnwrap(URL(string: start + path))))
+        }
+    }
+
+    /// This Mac can have a file at the same path.
+    func testNothingIsReadHereForAFolderOnAServer() throws {
+        try write(png(width: 7), to: "a.png")
+        for host in ["server", "user@localhost", "localhost:80"] {
+            let images = LocalImages(folder: try XCTUnwrap(URL(string: "file://" + host + folder.path(percentEncoded: true))))
+            XCTAssertNil(images.open(try address(of: "a.png")), host)
+        }
+        XCTAssertNotNil(LocalImages(folder: folder).open(try address(of: "a.png")))
     }
 
     func testAddressOfAWebImageStaysAsItIs() async throws {
@@ -165,8 +177,9 @@ final class LocalImageTests: XCTestCase {
         }
         XCTAssertNil(images.open(try address(of: "a.png")))
         XCTAssertGreaterThanOrEqual(descriptor, 0)
-        XCTAssertEqual(Darwin.open(pipe, O_WRONLY | O_NONBLOCK), -1, "Something still has the pipe open for reading")
-        XCTAssertEqual(errno, ENXIO)
+        let writer = Darwin.open(pipe, O_WRONLY | O_NONBLOCK), error = errno
+        XCTAssertEqual(writer, -1, "Something still has the pipe open for reading")
+        XCTAssertEqual(error, ENXIO)
     }
 
     func testAFileReferenceCountsAsTheFileItStandsFor() throws {

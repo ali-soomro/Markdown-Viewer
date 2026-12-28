@@ -12,8 +12,8 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
     var openFile: (String) -> Int32 = { Darwin.open($0, O_RDONLY | O_NONBLOCK) }
     var readPart: (FileHandle) throws -> Data? = { try $0.read(upToCount: 1_000_000) }
 
-    /// Relative addresses start at the folder. Its own address could also name this computer.
-    init(folder: URL) { self.folder = folder.host() == nil ? folder : URL(fileURLWithPath: folder.path, isDirectory: true) }
+    /// Relative addresses start at the folder.
+    init(folder: URL) { self.folder = folder }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let address = task.request.url else { return }
@@ -53,7 +53,7 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
     /// Opens only regular files whose name is that of an image or a PDF, which WebKit shows as an image too.
     func open(_ address: URL) -> (file: FileHandle, type: UTType)? {
         guard let text = address.query(percentEncoded: true)?.removingPercentEncoding,
-              let link = URL(string: text, relativeTo: folder)?.absoluteURL, link.absoluteString.hasPrefix("file:///"), // not on a server
+              let link = URL(string: text, relativeTo: folder)?.absoluteURL, isOnThisComputer(link),
               let type = UTType(filenameExtension: link.pathExtension), type.conforms(to: .image) || type == .pdf else { return nil }
         // Opening alone can already disturb a device or a pipe, so look first. Then look again, as it may have been replaced.
         var info = stat()
@@ -63,6 +63,11 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         guard fstat(descriptor, &info) == 0, isRegularFile(info) else { return nil }
         return (file, type)
+    }
+
+    private func isOnThisComputer(_ link: URL) -> Bool {
+        let host = (link.host() ?? "").removingPercentEncoding?.lowercased() // nil if it is not valid
+        return link.scheme?.lowercased() == "file" && link.user() == nil && link.port == nil && (host == "" || host == "localhost")
     }
 
     private func isRegularFile(_ info: stat) -> Bool { info.st_mode & S_IFMT == S_IFREG }
