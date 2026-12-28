@@ -42,13 +42,10 @@ func render(size: Int) -> Data {
     ctx.strokePath()
 
     // "MD" text
-    let nsImage = NSImage(size: NSSize(width: size, height: size))
-    let cgImage = ctx.makeImage()!
-    nsImage.addRepresentation(NSBitmapImageRep(cgImage: cgImage))
-
-    let finalImage = NSImage(size: NSSize(width: size, height: size))
-    finalImage.lockFocus()
-    nsImage.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+    // Draw straight into the bitmap: NSImage.lockFocus doubles the pixels on a Retina display, and
+    // iconutil silently leaves out images whose size does not match their name.
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
 
     let fontSize = s * 0.42
     let font = NSFont.systemFont(ofSize: fontSize, weight: .heavy)
@@ -67,10 +64,9 @@ func render(size: Int) -> Data {
                           width: s,
                           height: textSize.height)
     text.draw(in: textRect, withAttributes: attrs)
-    finalImage.unlockFocus()
+    NSGraphicsContext.restoreGraphicsState()
 
-    let tiff = finalImage.tiffRepresentation!
-    let rep = NSBitmapImageRep(data: tiff)!
+    let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
     return rep.representation(using: .png, properties: [:])!
 }
 

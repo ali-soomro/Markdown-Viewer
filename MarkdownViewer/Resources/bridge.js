@@ -19,8 +19,20 @@
     }
   });
 
-  md.use(window.markdownitTaskLists, { enabled: true, label: true });
-  if (window.markdownItAnchor) md.use(window.markdownItAnchor.default || window.markdownItAnchor);
+  md.use(window.markdownitTaskLists, { enabled: false, label: true }); // read-only, like the viewer
+  if (window.markdownItAnchor) md.use(window.markdownItAnchor.default || window.markdownItAnchor, { slugify: headingId });
+
+  // The same as GitHub's, so that links in a table of contents find their heading. One character is lowercased at a
+  // time, because GitHub does not use the special form of sigma at the end of a word.
+  function headingId(title) {
+    return Array.from(title, character => character.toLowerCase()).join('')
+      .replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}\- ]/gu, '').replace(/ /g, '-');
+  }
+
+  // Without a scheme only www. addresses and email addresses become links, as on GitHub. Linkify also finds
+  // other domains, which would turn file names such as README.md or setup.py into web links.
+  const findLinks = md.linkify.match.bind(md.linkify);
+  md.linkify.match = text => findLinks(text).filter(link => link.schema.endsWith(':') || /^www\./i.test(link.text));
 
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

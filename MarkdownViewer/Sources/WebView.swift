@@ -1,9 +1,14 @@
 import SwiftUI
 import WebKit
 
-struct WebView: NSViewRepresentable {
+struct WebView: NSViewRepresentable, Equatable {
     let markdown: String
     let baseDirectory: URL?
+
+    /// SwiftUI skips an update that compares equal, and strings do even if they spell é differently.
+    static func == (old: WebView, new: WebView) -> Bool {
+        old.markdown.hasSameScalars(as: new.markdown) && old.baseDirectory == new.baseDirectory
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
