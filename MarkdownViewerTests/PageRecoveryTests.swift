@@ -34,6 +34,21 @@ private final class ImageRequest: NSObject, WKURLSchemeTask {
     func didFailWithError(_ error: any Error) { isRefused = true }
 }
 
+private final class StoppableWebView: WKWebView {
+    private(set) var wasStopped = false
+
+    override func stopLoading() {
+        wasStopped = true
+        super.stopLoading()
+    }
+}
+
+private final class TrackedMenu: NSMenu {
+    private(set) var wasClosed = false
+
+    override func cancelTracking() { wasClosed = true }
+}
+
 /// Keeps a question by WebKit, so that a test can answer it later. WebKit insists on an answer.
 private final class QuestionHolder: NSObject, WKNavigationDelegate {
     private var held: (action: WKNavigationAction, decide: (WKNavigationActionPolicy) -> Void)?
@@ -292,7 +307,7 @@ final class PageRecoveryTests: XCTestCase {
         try await page.evaluate("new Image().src = 'local-image:///?large.png'; 0")
         await fulfillment(of: [opened, isReading], timeout: 60)
         XCTAssertEqual(images.running.count, 1)
-        try await page.evaluate("window.isLate = false; window.render = () => { isLate = true }; 0")
+        try await page.evaluate("window.isLate = false; window.render = text => { isLate ||= text === 'late' }; 0")
 
         let newPage = WebView.Coordinator()
         newPage.recovery = recovery
@@ -326,14 +341,33 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(recovery.pages, 1)
     }
 
+    func testTheMenuOfAnOldPageCloses() async throws {
+        let page = open("text", in: old)
+        try await waitUntilShown("text", from: old, on: page)
+        let webView = try page.webView, open = TrackedMenu(), late = TrackedMenu()
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        for menu in [open, late] { menu.addItem(withTitle: "Open Link", action: nil, keyEquivalent: "") }
+        webView.willOpenMenu(open, with: event)
+        XCTAssertFalse(open.wasClosed)
+        XCTAssertEqual(open.items.count, 1)
+        update(page, to: "text", in: new)
+        try await waitUntilShown("text", from: new, on: page)
+        XCTAssertTrue(open.wasClosed)
+        webView.willOpenMenu(late, with: event)
+        XCTAssertEqual(late.items.count, 0, "macOS does not show an empty menu")
+    }
+
     func testAnOldPageDoesNotLoadItsTemplateLate() async throws {
-        let coordinator = WebView.Coordinator(), webView = WKWebView(), decisions = QuestionHolder()
+        let coordinator = WebView.Coordinator(), webView = StoppableWebView(), decisions = QuestionHolder()
         webView.navigationDelegate = decisions
         coordinator.webView = webView
         coordinator.loadTemplate(for: old)
         for _ in 0..<1500 where decisions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         let load = try XCTUnwrap(decisions.take())
+        XCTAssertFalse(webView.wasStopped)
         coordinator.retire()
+        XCTAssertTrue(webView.wasStopped)
         coordinator.webView(webView, decidePolicyFor: load.action) {
             XCTAssertEqual($0, .cancel)
             load.decide($0)

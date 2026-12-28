@@ -184,10 +184,12 @@ struct WebView: NSViewRepresentable, Equatable {
 
 private final class PageView: WKWebView {
     private var keyboard: NSKeyValueObservation?
+    private weak var openMenu: NSMenu?
 
     /// Takes the keyboard whenever nothing else in the window has it, for example when the page before this one is gone.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { openMenu?.cancelTracking() } // It would stay on the screen.
         keyboard = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
             DispatchQueue.main.async { // Something else may be about to get it.
                 guard let self, let window = self.window, window.firstResponder === window else { return }
@@ -206,7 +208,8 @@ private final class PageView: WKWebView {
     /// The page can only be loaded once, so do not offer to reload it.
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
-        menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
+        menu.items.removeAll { window == nil || $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
+        openMenu = menu
     }
 
     /// Typing in a field on the page would otherwise add undo steps to the document, which mark it as edited, and
