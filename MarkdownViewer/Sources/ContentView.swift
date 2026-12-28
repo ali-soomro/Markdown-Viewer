@@ -6,6 +6,7 @@ struct ContentView: View {
 
     @StateObject private var watcher: FileWatcher
     @State private var processEnds = ProcessEnds()
+    @State private var newestPage = WebView.NewestPage()
     var now: () -> ContinuousClock.Instant = { .now }
 
     /// Another one means a new web view: when the document moves to another folder, where its links and images start, and
@@ -13,14 +14,6 @@ struct ContentView: View {
     private struct PageID: Hashable {
         let folder: URL?
         let number: Int
-    }
-
-    private struct Shown: Equatable {
-        let folder: URL?
-        let text: String
-
-        /// Strings are equal even if they spell é differently.
-        static func == (old: Shown, new: Shown) -> Bool { old.folder == new.folder && old.text.hasSameScalars(as: new.text) }
     }
 
     init(document: MarkdownDocument, fileURL: URL?, watcher: @autoclosure @escaping () -> FileWatcher = FileWatcher()) {
@@ -31,11 +24,11 @@ struct ContentView: View {
 
     var body: some View {
         let folder = fileURL?.deletingLastPathComponent()
-        WebView(markdown: document.text, baseDirectory: folder, processEnded: { processEnds.add(at: now()) })
+        WebView(markdown: document.text, baseDirectory: folder, newest: newestPage, processEnded: {
+            processEnds.add(at: now(), showing: Shown(folder: folder, text: document.text))
+        })
             .id(PageID(folder: folder, number: processEnds.pages))
-            .onChange(of: Shown(folder: folder, text: document.text)) { old, new in
-                processEnds.startAgain(hasNewPage: old.folder != new.folder)
-            }
+            .onChange(of: Shown(folder: folder, text: document.text)) { _, new in processEnds.startAgain(showing: new) }
             .frame(minWidth: 480, minHeight: 320)
             .navigationTitle(fileURL?.lastPathComponent ?? "Markdown")
             .onAppear { startWatching() }
@@ -50,22 +43,33 @@ struct ContentView: View {
     }
 }
 
-/// Counts how often the process has ended lately, because the document itself may be the cause.
+struct Shown: Equatable {
+    let folder: URL?
+    let text: String
+
+    /// Strings are equal even if they spell é differently.
+    static func == (old: Shown, new: Shown) -> Bool { old.folder == new.folder && old.text.hasSameScalars(as: new.text) }
+}
+
+/// Counts how often the process has ended lately for the same text, because the document itself may be the cause.
 struct ProcessEnds {
+    private var shown: Shown?
     private var recent: [ContinuousClock.Instant] = []
     private var hasGivenUp: Bool { recent.count > 3 }
     /// How many new pages were needed.
     private(set) var pages = 0
 
-    mutating func add(at time: ContinuousClock.Instant) {
+    mutating func add(at time: ContinuousClock.Instant, showing new: Shown) {
+        if shown != new { (shown, recent) = (new, []) } // An edit that SwiftUI has not told the view about yet.
         guard !hasGivenUp else { return }
         recent = recent.filter { time - $0 < .seconds(60) } + [time]
         if !hasGivenUp { pages += 1 }
     }
 
     /// An edit may have removed the cause, and a move makes a new page anyway.
-    mutating func startAgain(hasNewPage: Bool) {
-        if hasGivenUp && !hasNewPage { pages += 1 }
-        recent = []
+    mutating func startAgain(showing new: Shown) {
+        guard shown != new else { return }
+        if hasGivenUp && shown?.folder == new.folder { pages += 1 }
+        (shown, recent) = (new, [])
     }
 }

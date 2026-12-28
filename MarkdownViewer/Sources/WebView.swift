@@ -7,6 +7,9 @@ struct WebView: NSViewRepresentable, Equatable {
     let baseDirectory: URL?
     /// Tests use one that takes notes from the first moment on.
     var newCoordinator: () -> Coordinator = { Coordinator() }
+    /// The one whose process matters. SwiftUI makes a new page before it lets go of the old one.
+    final class NewestPage { fileprivate weak var coordinator: Coordinator? }
+    var newest = NewestPage()
     var processEnded: () -> Void = {}
 
     /// SwiftUI skips an update that compares equal, and strings do even if they spell é differently.
@@ -28,17 +31,16 @@ struct WebView: NSViewRepresentable, Equatable {
         let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
-        context.coordinator.processEnded = processEnded
         context.coordinator.webView = webView
+        context.coordinator.newest = newest
+        newest.coordinator = context.coordinator
 
         context.coordinator.loadTemplate(for: folder)
         return webView
     }
 
-    /// The view of a new page is there already.
-    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.processEnded = {} }
-
     func updateNSView(_ webView: WKWebView, context: Context) {
+        context.coordinator.processEnded = processEnded
         context.coordinator.pendingMarkdown = markdown
         if context.coordinator.bridgeReady {
             context.coordinator.flush()
@@ -100,6 +102,7 @@ struct WebView: NSViewRepresentable, Equatable {
         var bridgeReady = false
         var pendingMarkdown: String?
         var workspace = NSWorkspace.shared
+        var newest: NewestPage?
         var processEnded: () -> Void = {}
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
@@ -119,7 +122,9 @@ struct WebView: NSViewRepresentable, Equatable {
             flush()
         }
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { processEnded() }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if newest?.coordinator === self { processEnded() }
+        }
 
         func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "ready" {
@@ -165,12 +170,16 @@ struct WebView: NSViewRepresentable, Equatable {
 }
 
 private final class PageView: WKWebView {
-    /// If this takes the place of a web view that had the keyboard, nothing has it once that one is gone.
+    private var keyboard: NSKeyValueObservation?
+
+    /// Takes the keyboard whenever nothing else in the window has it, for example when the page before this one is gone.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let window, window.firstResponder === window else { return }
-            window.makeFirstResponder(self)
+        keyboard = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
+            DispatchQueue.main.async { // Something else may be about to get it.
+                guard let self, let window = self.window, window.firstResponder === window else { return }
+                window.makeFirstResponder(self)
+            }
         }
     }
 
