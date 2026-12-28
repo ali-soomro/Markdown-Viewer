@@ -15,7 +15,7 @@ struct WebView: NSViewRepresentable {
         config.userContentController = userContent
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
@@ -125,5 +125,13 @@ struct WebView: NSViewRepresentable {
             }
             decisionHandler(.cancel)
         }
+    }
+}
+
+private final class PageView: WKWebView {
+    /// "Open Link" would show the link's target in place of the document, which is refused, so do not offer it.
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }
     }
 }
