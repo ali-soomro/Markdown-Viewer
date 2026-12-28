@@ -10,7 +10,7 @@ final class CommentTests: XCTestCase {
             Before <!-- one --> between <!-- two
             lines --> after <!--> and <!-- a -- b ---> <!--note@example.com> -->
 
-            <!-- alone -->
+            <!-- alone --><!-- next -->
 
             - item <!-- note -->
 
@@ -33,20 +33,17 @@ final class CommentTests: XCTestCase {
         XCTAssertEqual(shown, ["P:<!-- code --> <!-- escaped --> <b>tag</b> <!-- unfinished", "P:Next -->", "PRE:<!-- code block -->"])
     }
 
-    func testTextAroundACommentDoesNotBecomeAWebAddress() async throws {
-        let html = try await paragraph("https<!-- a -->://example.com")
-        XCTAssertEqual(html, "https://example.com")
+    /// Two spaces at the end of a line would start a new line.
+    func testSpacesOnBothSidesAreNotALineBreak() async throws {
+        let html = try await paragraph("one <!-- a --> \ntwo")
+        XCTAssertEqual(html, "one \ntwo")
     }
 
-    /// In brackets, "<" could be part of an address. A comment must win in every place where Markdown looks for addresses.
-    func testAWebAddressEndsBeforeAComment() async throws {
-        let link = #"<a href="http://a.com/">http://a.com/</a>("#
-        for (markdown, expected) in [("http://a.com/(<!--b) c --> d", "\(link) d"),
-                                     ("http://a.com/(<!--b)", "\(link)&lt;!--b)"),
-                                     ("http://a.com/(<b)", #"<a href="http://a.com/(%3Cb)">http://a.com/(&lt;b)</a>"#),
-                                     ("www.a.com/(<!--b-->)", #"<a href="http://www.a.com/">www.a.com/</a>()"#),
-                                     ("![http://a.com/(<!--b)](c.png) --> d", "![\(link) d"),
-                                     (#"http[http://a.com/(<!--b) c](d "e -->") f"#, #"http[\#(link)") f"#)] {
+    /// Without a space before it, "<!--" can be part of a web address.
+    func testOnlyACommentAfterASpaceIsHidden() async throws {
+        for (markdown, expected) in [("http://a.com/(<!--b-->) <!-- c -->", #"<a href="http://a.com/(%3C!--b--%3E)">http://a.com/(&lt;!--b--&gt;)</a>"#),
+                                     ("http://a.com/(<!-- b -->)", #"<a href="http://a.com/">http://a.com/</a>(&lt;!-- b --&gt;)"#),
+                                     ("a<!-- b -->", "a&lt;!-- b --&gt;")] {
             let html = try await paragraph(markdown)
             XCTAssertEqual(html, expected, markdown)
         }
@@ -71,7 +68,7 @@ final class CommentTests: XCTestCase {
     private func paragraph(_ markdown: String) async throws -> String? {
         let page = PageHost(markdown: markdown)
         try await page.wait(until: "document.querySelector('#content p')")
-        return try await page.evaluate("document.querySelector('#content p').innerHTML") as? String
+        return try await page.evaluate("document.querySelector('#content p').innerHTML.trimEnd()") as? String
     }
 
     /// The kind and text of each block.

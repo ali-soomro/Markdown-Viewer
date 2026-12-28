@@ -37,22 +37,19 @@
   // Raw HTML stays off, so markdown-it shows comments as text. This hides everything from "<!--" to the next "-->" in
   // the same paragraph, heading or table cell. It comes before addresses in angle brackets, which can look alike.
   md.inline.ruler.before('autolink', 'comment', (state, silent) => {
-    if (!state.src.startsWith('<!--', state.pos)) return false;
+    // Only at the start or after a space: anywhere else, "<!--" can be part of a web address.
+    if (state.pos > 0 && !' \t\n'.includes(state.src[state.pos - 1])) return false;
     // Looking for the end only once keeps text with many unfinished comments fast.
     if (state.lastCommentEnd === undefined) state.lastCommentEnd = state.src.lastIndexOf('-->');
-    if (state.lastCommentEnd < state.pos + 2) return false; // "<!-->" is a complete comment
-    if (!silent) state.push('html_inline', '', 0); // empty, but keeps the text around it from becoming one web address
-    state.pos = state.src.indexOf('-->', state.pos + 2) + 3;
+    let end = state.pos;
+    while (state.src.startsWith('<!--', end) && state.lastCommentEnd >= end + 2) { // "<!-->" is a complete comment
+      end = state.src.indexOf('-->', end + 2) + 3;
+    }
+    if (end === state.pos) return false;
+    if (!silent) state.push('html_inline', '', 0); // empty, but keeps the spaces on both sides from being a line break
+    state.pos = end;
     return true;
   });
-
-  // On GitHub, "<" always ends an address that is not in angle brackets. Here at least "<!--" does.
-  const addressAtStart = md.linkify.matchAtStart.bind(md.linkify);
-  md.linkify.matchAtStart = text => {
-    const address = addressAtStart(text);
-    const end = address ? address.raw.indexOf('<!--') : -1;
-    return end < 0 ? address : addressAtStart(text.slice(0, end));
-  };
 
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
