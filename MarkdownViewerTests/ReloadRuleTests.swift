@@ -13,6 +13,11 @@ final class ReloadRuleTests: XCTestCase {
 
     func testAMissingFileKeepsTheText() {
         XCTAssertEqual(reloads("aa-----bb"), " !      !")
+        XCTAssertEqual(reloads("aa-b-c-d-e-f"), " !     !    ", "Also if it comes and goes")
+    }
+
+    func testAReloadThatFailedIsTriedAgain() {
+        XCTAssertEqual(reloads("aabb-----bbb", failing: 3...3), " ! !     !  ")
     }
 
     func testAnEmptyFileCountsAfterTwoSeconds() {
@@ -25,16 +30,21 @@ final class ReloadRuleTests: XCTestCase {
     }
 
     func testTheFileIsReloadedOnceMoreForTimesInWholeSeconds() {
-        XCTAssertEqual(reloads("aa" + String(repeating: "a", count: 20)), " !" + String(repeating: " ", count: 9) + "!" + String(repeating: " ", count: 10))
+        XCTAssertEqual(reloads("aaaaaaaaaaaaaaaaaaaaaa"), " !         !          ")
+        XCTAssertEqual(reloads("aaaaaaaaaaa-aaaaaaaaaa"), " !          !         ", "Only checks that find the file count")
     }
 
-    private func reloads(_ checks: String) -> String {
+    /// The checks at the positions in `failing` lead to a reload that cannot read the file.
+    private func reloads(_ checks: String, failing: ClosedRange<Int>? = nil) -> String {
         var rule = ReloadRule()
-        return String(checks.map { check -> Character in
+        return String(checks.enumerated().map { position, check -> Character in
             var info = stat()
             info.st_size = ".,".contains(check) ? 0 : 1
             info.st_mtimespec.tv_sec = Int(check.asciiValue!)
-            return rule.shouldReload(check == "-" ? nil : FileVersion(info)) ? "!" : " "
+            let version = check == "-" ? nil : FileVersion(info)
+            guard rule.shouldReload(version) else { return " " }
+            if failing?.contains(position) != true { rule.didReload(version) }
+            return "!"
         })
     }
 }

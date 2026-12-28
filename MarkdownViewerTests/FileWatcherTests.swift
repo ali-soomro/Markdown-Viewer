@@ -16,8 +16,13 @@ final class FileWatcherTests: XCTestCase {
     func testNoticesEveryKindOfChange() async throws {
         let watcher = FileWatcher()
         var seen: [String] = []
-        // Starting again must not end the new watch.
-        for _ in 1...2 { watcher.start(url: file) { seen.append((try? String(contentsOf: self.file, encoding: .utf8)) ?? "") } }
+        var isFirstCalled = false
+        watcher.start(url: file) { isFirstCalled = true; return true }
+        watcher.start(url: file) {
+            guard let text = try? String(contentsOf: self.file, encoding: .utf8) else { return false }
+            seen.append(text)
+            return true
+        }
         try await wait { seen.last == "one" }
 
         try write("a longer text")
@@ -36,22 +41,32 @@ final class FileWatcherTests: XCTestCase {
         try write("in a new folder")
         try await wait { seen.last == "in a new folder" }
         XCTAssertFalse(seen.contains(""))
+        XCTAssertFalse(isFirstCalled, "Starting again ends the first watch")
     }
 
     func testReportsNothingAfterStop() async throws {
         let watcher = FileWatcher()
         var reports = 0
-        watcher.start(url: file) { reports += 1 }
-        try await wait { reports > 0 }
+        watcher.start(url: file) { reports += 1; return true }
+        let timer = try XCTUnwrap(watcher.timer)
+        Thread.sleep(forTimeInterval: 1) // This keeps the main queue busy, so the first report is waiting in it.
         watcher.stop()
-        let before = reports
-        try write("two")
-        // A second watch shows that enough time has passed.
-        var isNoticed = false
-        let other = FileWatcher()
-        other.start(url: file) { isNoticed = true }
-        try await wait { isNoticed }
-        XCTAssertEqual(reports, before)
+        XCTAssertTrue(timer.isCancelled)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(reports, 0)
+    }
+
+    func testReportsOnlyOnceAfterTheMainQueueWasBusy() async throws {
+        let watcher = FileWatcher()
+        var reports = 0
+        watcher.start(url: file) { reports += 1; return true }
+        for text in ["two", "three", "four", "five", "six", "seven", "eight"] {
+            try write(text)
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        XCTAssertEqual(reports, 0)
+        try await wait { reports > 0 }
+        XCTAssertEqual(reports, 1)
     }
 
     func testTheViewFollowsItsDocumentAndFile() async throws {
@@ -67,10 +82,13 @@ final class FileWatcherTests: XCTestCase {
 
         page.update(ContentView(document: second, fileURL: nil))
         try write("three")
-        var isNoticed = false
-        let other = FileWatcher()
-        other.start(url: file) { isNoticed = true }
-        try await wait { isNoticed }
+        // An old watch would need two checks. Five new ones, one after the other, take longer than that.
+        for _ in 1...5 {
+            var isNoticed = false
+            let other = FileWatcher()
+            other.start(url: file) { isNoticed = true; return true }
+            try await wait { isNoticed }
+        }
         XCTAssertEqual(second.text, "two")
     }
 
