@@ -85,6 +85,7 @@ final class ReadingPositionTests: XCTestCase {
             ("first inner list", bullets + Self.below, Self.above + items("- Same", 50) + items("  - Added", 25) + items("- Same", 50) + "\n" + Self.below, "li", 49),
             ("notes for a program after the language of code", noted("js title=old"), Self.added + noted("js title=new"), "li", 29),
             ("a footnote that is written in another way", footnoted("[^1]: A"), Self.added + footnoted("[^1]\\: A"), "li", 29),
+            ("a blank line that HTML leaves out", noted("mermaid"), Self.added + noted("mermaid\n"), "li", 29),
             ("another unknown language of code", noted("one"), Self.added + noted("two"), "li", 29),
             ("list between two lines", lined(""), lined("  - # Added\n"), "li", 29),
             ("list before code", coded(""), coded("  - Added\n"), "li", 29),
@@ -600,6 +601,7 @@ final class ReadingPositionTests: XCTestCase {
         let positioned = diagram.replacingOccurrences(of: "flowchart", with: "---\nconfig:\n  themeCSS: \"& { position: absolute; top: 10000px; height: 300px }\"\n---\nflowchart")
         for (width, markdown) in [(900, Self.above + diagram), (700, Self.above + diagram), (1400, Self.above + diagram), (900, Self.above + positioned)] {
             try page.webView.window?.setContentSize(NSSize(width: width, height: 700))
+            try await page.wait(until: "innerWidth === \(width)", timeout: 60)
             try await waitForFrames(page)
             let seen = try await page.webView.callAsyncJavaScript("""
                 Object.defineProperty(HTMLImageElement.prototype, 'complete', { get: () => false, configurable: true });
@@ -614,7 +616,7 @@ final class ReadingPositionTests: XCTestCase {
                   const drawing = document.querySelector('body > .diagram-drawing');
                   for (const picture of drawing?.querySelectorAll('img') ?? []) {
                     seen.push(document.documentElement.scrollHeight - height, drawing.clientWidth - content.clientWidth,
-                              drawing.inert ? 0 : 1);
+                              drawing.inert && getComputedStyle(drawing).contain === 'paint' ? 0 : 1); // Nothing shows outside.
                     picture.dispatchEvent(new Event('load')); // Without an address it would never come.
                   }
                   await new Promise(go => setTimeout(go));

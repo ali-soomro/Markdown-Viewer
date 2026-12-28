@@ -35,16 +35,21 @@ final class DiagramErrorTests: XCTestCase {
             performance.now = () => 1234; // The ids of the diagrams contain the time.
             window.__ids = [];
             const draw = window.mermaid.render;
-            window.mermaid.render = (id, ...rest) => { window.__ids.push(id); return draw.call(window.mermaid, id, ...rest); };
+            window.mermaid.render = (id, ...rest) => {
+              window.__ids.push(id);
+              const diagram = draw.call(window.mermaid, id, ...rest);
+              if (window.__ids.length === 1) window.render('> ```mermaid\\n> graph TD; A[Open]\\n> ```');
+              return diagram;
+            };
+            window.render('```mermaid\\ngraph TD; A[Outdated]\\n```'); // Mermaid never gets this one.
             window.render('```mermaid\\ngraph TD; A[Open\\n```');
-            window.render('> ```mermaid\\n> graph TD; A[Open]\\n> ```');
             0
             """)
         try await page.wait(until: "document.querySelector('#content blockquote .mermaid')", timeout: 60)
         let texts = try await page.evaluate("Array.from(document.querySelectorAll('#content blockquote .mermaid svg .node'), e => e.textContent.trim())") as? [String]
         XCTAssertEqual(texts, ["Open"])
         let ids = try await page.evaluate("window.__ids") as? [String] ?? []
-        XCTAssertGreaterThanOrEqual(ids.count, 2)
+        XCTAssertEqual(ids.count, 2)
         XCTAssertEqual(Set(ids).count, ids.count, "Two diagrams had the same id: \(ids)")
         let outside = try await page.evaluate("document.querySelectorAll('body > :not(#content)').length") as? Int
         XCTAssertEqual(outside, 0)

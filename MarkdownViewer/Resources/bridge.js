@@ -185,6 +185,7 @@
       document.body.append(drawing);
       try {
         await (endlessDiagramsRefused ??= refuseEndlessDiagrams());
+        if (!block.isConnected) return; // The document was rendered again, and Mermaid would draw that only after this.
         const { svg } = await window.mermaid.render(id, src, drawing);
         container.innerHTML = svg;
       } catch (e) {
@@ -283,7 +284,9 @@
       }
       else if (token.type === 'fence') { // without the colors, which would take time
         const language = md.utils.unescapeAll(token.info).trim().split(/\s/)[0];
-        text += JSON.stringify([language === 'mermaid' || hljs.getLanguage(language) ? language : '', token.content]);
+        // HTML leaves out a line break at the start of the source of a diagram.
+        if (language === 'mermaid') text += JSON.stringify([language, token.content.replace(/^\n/, '')]);
+        else text += JSON.stringify([hljs.getLanguage(language) ? language : '', token.content]);
       }
       else if (token.type === 'html_block') continue; // only a line break after a footnote, see above
       else if (token.type === 'heading_open') text += '<' + token.tag + '>';
