@@ -28,9 +28,10 @@ struct WebView: NSViewRepresentable, Equatable {
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
 
-        let base = baseDirectory ?? Bundle.main.bundleURL
-        context.coordinator.templateURL = base
-        context.coordinator.templateNavigation = webView.loadHTMLString(Self.renderedTemplate, baseURL: base)
+        // Paths in the document start at its folder. The mark after it does not change that.
+        let folder = baseDirectory ?? Bundle.main.bundleURL
+        let address = URL(string: folder.absoluteString + "?" + context.coordinator.templateMark)
+        context.coordinator.templateNavigation = webView.loadHTMLString(Self.renderedTemplate, baseURL: address)
         return webView
     }
 
@@ -98,7 +99,8 @@ struct WebView: NSViewRepresentable, Equatable {
         var workspace = NSWorkspace.shared
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
-        var templateURL: URL? // a folder
+        /// Nobody else can know this part of the template's address.
+        let templateMark = UUID().uuidString
         private var templateLoadAllowed = false
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -129,9 +131,7 @@ struct WebView: NSViewRepresentable, Equatable {
                 return
             }
             // Any other page would run without the template's content security policy.
-            // WebKit can spell its address differently, for example without "..", so compare the paths.
-            let isTemplate = navigationAction.targetFrame?.isMainFrame == true && navigationAction.request.url?.isFileURL == true
-                && navigationAction.request.url?.standardizedFileURL.path == templateURL?.standardizedFileURL.path
+            let isTemplate = navigationAction.targetFrame?.isMainFrame == true && navigationAction.request.url?.query == templateMark
             decisionHandler(isTemplate && !templateLoadAllowed ? .allow : .cancel)
             if isTemplate { templateLoadAllowed = true }
         }

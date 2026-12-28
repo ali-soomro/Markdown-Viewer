@@ -126,11 +126,11 @@ final class ScriptInjectionTests: XCTestCase {
     }
 
     /// The page is rendered when it is ready, and once more when it has loaded. WebKit has room for one redirect only, so
-    /// each of the two renders gets its turn. The last address is the page's own, which WebKit takes for a reload.
-    /// Rendering again because of that would bring the redirect back, and so on.
+    /// each of the two renders gets its turn. Without an address the page is loaded again. Rendering because of that would bring the
+    /// redirect back, and so on.
     func testDiagramInTheFirstDocumentCannotRedirectThePage() async throws {
         let folder = URL(fileURLWithPath: "/System/Library/CoreServices", isDirectory: true)
-        for destination in ["about:blank", "http://127.0.0.1/", folder.absoluteString] {
+        for destination in ["about:blank", "http://127.0.0.1/", folder.absoluteString, nil] {
             let diagram = redirect(to: destination)
             for (first, last) in [(diagram, "plain"), ("plain", diagram)] {
                 let coordinator = RecordingCoordinator()
@@ -148,7 +148,8 @@ final class ScriptInjectionTests: XCTestCase {
                 let refused = coordinator.decisions.dropFirst()
                 XCTAssertEqual(refused.first?.url?.absoluteString, "http://127.0.0.1/frame")
                 XCTAssertGreaterThan(refused.count, 1, "The diagram did not try to redirect")
-                for redirect in refused.dropFirst() { XCTAssertEqual(redirect.url?.absoluteString, destination) }
+                let expected = destination ?? coordinator.decisions.first?.url?.absoluteString
+                for redirect in refused.dropFirst() { XCTAssertEqual(redirect.url?.absoluteString, expected) }
                 for decision in refused { XCTAssertEqual(decision.policy, .cancel) }
                 XCTAssertEqual(coordinator.commits, 1, "Only the template")
                 XCTAssertEqual(coordinator.renders, 2)
@@ -168,15 +169,18 @@ final class ScriptInjectionTests: XCTestCase {
         let page = PageHost(WebView(markdown: "start", baseDirectory: nil, newCoordinator: { coordinator }))
         for _ in 0..<500 where coordinator.answerForFirstFrame == nil { try await Task.sleep(nanoseconds: 20_000_000) }
         try await page.wait(until: "document.querySelector('#content p')", timeout: 30)
-        try await page.evaluate("location.href = 'http://127.0.0.1/page'; 0")
-        for _ in 0..<500 where coordinator.decisions.count < 3 { try await Task.sleep(nanoseconds: 20_000_000) }
+        let own = try XCTUnwrap(coordinator.decisions.first?.url?.absoluteString)
+        for (count, address) in [(3, "http://127.0.0.1/page"), (4, own)] {
+            try await page.evaluate("location.\(address == own ? "reload()" : "href = '\(address)'"); 0")
+            for _ in 0..<500 where coordinator.decisions.count < count { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
         XCTAssertNil(coordinator.decisionsBeforeFinish, "The page has finished loading already, so this proves nothing")
-        XCTAssertEqual(coordinator.decisions.map(\.policy), [.allow, .cancel, .cancel])
-        XCTAssertEqual(coordinator.decisions.dropFirst().map(\.url?.absoluteString), ["http://127.0.0.1/frame", "http://127.0.0.1/page"])
+        XCTAssertEqual(coordinator.decisions.map(\.policy), [.allow, .cancel, .cancel, .cancel])
+        XCTAssertEqual(coordinator.decisions.map(\.url?.absoluteString), [own, "http://127.0.0.1/frame", "http://127.0.0.1/page", own])
 
         coordinator.answerFirstFrame()
         for _ in 0..<500 where coordinator.decisionsBeforeFinish == nil { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertEqual(coordinator.decisionsBeforeFinish, 3)
+        XCTAssertEqual(coordinator.decisionsBeforeFinish, 4)
         XCTAssertEqual(coordinator.commits, 1, "Only the template")
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'")
     }
@@ -192,16 +196,18 @@ final class ScriptInjectionTests: XCTestCase {
     }
 
     func testALoadBeforeTheTemplateIsRefused() async throws {
-        let coordinator = RecordingCoordinator()
-        coordinator.competitor = URL(string: "http://127.0.0.1/")
-        let page = PageHost(WebView(markdown: "start", baseDirectory: nil, newCoordinator: { coordinator }))
-        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 30)
-        XCTAssertEqual(coordinator.decisions.first?.url, coordinator.competitor, "The other load came too late, so this proves nothing")
-        XCTAssertEqual(coordinator.decisions.map(\.policy), [.cancel, .allow])
-        XCTAssertEqual(coordinator.commits, 1, "Only the template")
+        let folder = URL(fileURLWithPath: "/tmp", isDirectory: true)
+        for competitor in [URL(string: "http://127.0.0.1/"), folder] {
+            let coordinator = RecordingCoordinator()
+            coordinator.competitor = competitor
+            let page = PageHost(WebView(markdown: "start", baseDirectory: folder, newCoordinator: { coordinator }))
+            try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 30)
+            XCTAssertEqual(coordinator.decisions.first?.url, competitor, "The other load came too late, so this proves nothing")
+            XCTAssertEqual(coordinator.decisions.map(\.policy), [.cancel, .allow])
+            XCTAssertEqual(coordinator.commits, 1, "Only the template")
+        }
     }
 
-    /// The app recognises its template by the address of the folder, so that must come back from WebKit as it was.
     func testThePageOpensInAFolderWithAnyName() async throws {
         let names = ["a b", "50% #1?", "caf\u{E9}", "cafe\u{301}", "%20", "~'\"<>[]{}|^`\\", "😀", "C:", "a\nb", "a/../b", "./a"]
         for name in names {
@@ -211,13 +217,14 @@ final class ScriptInjectionTests: XCTestCase {
         }
     }
 
-    private func redirect(to destination: String) -> String {
-        """
+    private func redirect(to destination: String?) -> String {
+        let content = destination.map { "0,\($0)" } ?? "0"
+        return """
         start
 
         ```mermaid
         sequenceDiagram
-            participant A as Alice<meta http-equiv="refresh" content="0,\(destination)"> $$x$$
+            participant A as Alice<meta http-equiv="refresh" content="\(content)"> $$x$$
             A->>A: hello
         ```
         """
