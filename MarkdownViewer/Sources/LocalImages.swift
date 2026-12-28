@@ -55,9 +55,7 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
     /// Opens only regular files whose name is that of an image or a PDF, which WebKit shows as an image too.
     func open(_ address: URL) -> (file: FileHandle, type: UTType, size: Int)? {
         guard let text = address.query(percentEncoded: true)?.prefix(while: { $0 != "?" }).removingPercentEncoding,
-              // URL turns a file reference into the path of its file, which can move before it is opened.
-              text.removingPercentEncoding?.contains("/.file/id=") == false,
-              let link = URL(string: text, relativeTo: folder)?.absoluteURL, isOnThisComputer(link),
+              let link = URL(string: text, relativeTo: folder)?.absoluteURL, isOnThisComputer(link), !isFileReference(text),
               let type = UTType(filenameExtension: link.pathExtension), type.conforms(to: .image) || type == .pdf else { return nil }
         // Opening alone can already disturb a device or a pipe, so look first. Then look again, as it may have been replaced.
         var info = stat()
@@ -73,6 +71,12 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
         let host = (link.host() ?? "").removingPercentEncoding?.lowercased() // nil if it is not valid
         return link.scheme?.lowercased() == "file" && link.user() == nil && link.port == nil && (host == "" || host == "localhost")
             && link.path.hasPrefix("/")
+    }
+
+    /// URL turns a file reference into the path of its file, where another one can be by the time it is opened.
+    private func isFileReference(_ text: String) -> Bool {
+        guard let link = CFURLCreateWithString(nil, text as CFString, folder as CFURL) else { return true } // WebKit's are valid.
+        return CFURLIsFileReferenceURL(CFURLCopyAbsoluteURL(link))
     }
 
     private func isRegularFile(_ info: stat) -> Bool { info.st_mode & S_IFMT == S_IFREG }

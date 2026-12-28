@@ -29,6 +29,7 @@ final class LocalImageTests: XCTestCase {
             ("linked/%2E%2e/escaped.png", "docs/escaped.png"), ("missing/.%2E/dots.png", "docs/dots.png"), ("ending%2epng", "docs/ending.png"),
             ("//\(folder.path(percentEncoded: true))docs/missing/%2E%2E/slashes.png", "docs/slashes.png"), ("a%2Eb:colon.png", "docs/a.b:colon.png"),
             ("//localhost\(folder.path(percentEncoded: true))docs/here.png", "docs/here.png"), ("../docs/./again.png", "docs/again.png"),
+            ("photos/.file/id=logo.png", "docs/photos/.file/id=logo.png"), ("photos%2F.file/id=logo.png", "docs/photos%2F.file/id=logo.png"),
         ]
         for (index, file) in files.enumerated() { try write(png(width: index + 1), to: file.1) }
         try write(png(width: 93), to: "docs/a/b.png") // not the one meant by a%2Fb.png
@@ -206,7 +207,7 @@ final class LocalImageTests: XCTestCase {
         // Some volumes tell the two spellings of ö apart. Swift does not, so compare the bytes.
         for name in ["\u{F6}.png", "o\u{308}.png"] {
             try write(png(width: 7), to: name)
-            XCTAssertNotNil(images.open(try address(of: name)))
+            XCTAssertNotNil(images.open(try address(of: XCTUnwrap(name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)))))
             XCTAssertEqual(opened.last.map { Array($0.utf8) }, Array((folder.path + "/" + name).utf8))
         }
     }
@@ -232,7 +233,9 @@ final class LocalImageTests: XCTestCase {
         try write(png(width: 7), to: "a.png")
         let file = CFURLCreateFileReferenceURL(nil, folder.appendingPathComponent("a.png") as CFURL, nil)?.takeRetainedValue()
         let reference = CFURLGetString(try XCTUnwrap(file)) as String
-        for text in [reference, reference.replacingOccurrences(of: ".file", with: "%2Efile")] {
+        let path = try XCTUnwrap(URLComponents(string: reference)?.percentEncodedPath)
+        let up = String(repeating: "../", count: folder.pathComponents.count - 1)
+        for text in [reference, "FILE://localhost" + path, path, up + path.dropFirst(), reference + "#\u{F6}", reference.replacingOccurrences(of: ".file", with: "%2Efile")] {
             let images = LocalImages(folder: folder)
             var opened: [String] = []
             images.openFile = { opened.append($0); return -1 }
