@@ -355,19 +355,29 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(shownEmpty, [[], [""]])
     }
 
-    /// A watcher that waits for a pause in the changes would report nothing here.
-    func testAFileThatKeepsChangingIsShownMeanwhile() async throws {
-        let watcher = FileWatcher(), file = file
-        var checks = 0
-        watcher.steps.look = { path in
-            checks += 1
-            try? Data("\(checks)".utf8).write(to: file)
-            return FileVersion(path: path)
+    /// A watcher that waits for a pause between the changes would report nothing here. A busy computer can cause a pause, and
+    /// then the count starts again. A single report can still be from that pause, but a second one cannot.
+    func testAFileThatIsWrittenWithoutAPauseIsShownMeanwhile() async throws {
+        let watcher = FileWatcher(), handle = try FileHandle(forWritingTo: file), lock = NSLock()
+        var reports = 0, isOver = false
+        defer { lock.withLock { isOver = true } }
+        let isShown = expectation(description: "Two reports without a pause between the changes")
+        watcher.start(url: file) { _ in lock.withLock { reports += 1 } }
+        DispatchQueue(label: "Writer", qos: .userInteractive).async {
+            var last = ContinuousClock.now, isDone = false
+            while !isDone && lock.withLock({ !isOver }) {
+                usleep(10_000)
+                handle.write(Data("x".utf8))
+                let now = ContinuousClock.now, wasPause = now - last > .milliseconds(40)
+                last = now
+                isDone = lock.withLock {
+                    if wasPause { reports = 0 }
+                    return reports >= 2
+                }
+            }
+            if isDone { isShown.fulfill() }
         }
-        var seen: [String] = []
-        watcher.start(url: file) { seen.append($0) }
-        try await wait { seen.count >= 3 }
-        XCTAssertEqual(seen.prefix(3), ["3", "6", "9"])
+        await fulfillment(of: [isShown], timeout: 60)
     }
 
     func testAFileThatKeepsChangingIsShownAtEveryThirdCheck() async throws {
