@@ -72,12 +72,17 @@ final class FileWatcherTests: XCTestCase {
 
     func testOnlyOneReportWaitsForABusyMainQueue() async throws {
         let watcher = FileWatcher()
-        var reports = 0
+        var reports = 0, reads = 0
+        watcher.openFile = { path in
+            reads += 1
+            return OpenFile(path: path)
+        }
         watcher.start(url: file, interval: 3600) { _ in reports += 1 }
         for text in ["two", "three", "four"] {
             try write(text)
             for _ in 1...3 { watcher.check() }
         }
+        XCTAssertEqual(reads, 1, "Nothing is read while a report waits")
         await reportsAreDone()
         XCTAssertEqual(reports, 1)
         await check(watcher, times: 2)
@@ -153,26 +158,27 @@ final class FileWatcherTests: XCTestCase {
     }
 
     func testAnOpenFileStaysTheSameWhateverHappensAtItsPath() throws {
-        let opened = try XCTUnwrap(OpenFile(path: file.path))
-        XCTAssertEqual(opened.version, FileVersion(path: file.path))
-        try FileManager.default.removeItem(at: file)
-        try write("another file")
-        XCTAssertEqual(opened.read(), Data("one".utf8))
-        XCTAssertNotEqual(opened.version, FileVersion(path: file.path))
+        for replacement in [nil, "", "another file"] {
+            try write("one")
+            let opened = try XCTUnwrap(OpenFile(path: file.path))
+            XCTAssertEqual(opened.version, FileVersion(path: file.path))
+            try FileManager.default.removeItem(at: file)
+            if let replacement { try write(replacement) }
+            XCTAssertEqual(opened.read(), Data("one".utf8), replacement ?? "removed")
+            XCTAssertNotEqual(opened.version, FileVersion(path: file.path))
+        }
     }
 
-    func testOnlyFilesAreOpened() throws {
+    func testOnlyFilesAreOpened() async {
         XCTAssertNil(OpenFile(path: folder.path))
         let pipe = folder.appendingPathComponent("pipe").path
         XCTAssertEqual(mkfifo(pipe, 0o600), 0)
-        // Opening it must not wait for a writer. If it does, this one ends the wait.
-        var hasWaited = false
-        let writer = DispatchWorkItem { hasWaited = true; close(open(pipe, O_WRONLY | O_NONBLOCK)) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: writer)
-        XCTAssertNil(OpenFile(path: pipe))
-        writer.cancel()
-        XCTAssertFalse(hasWaited)
         XCTAssertNil(FileVersion(path: pipe))
+        // This must not wait for someone to write to the pipe.
+        let refused = expectation(description: "The pipe is refused")
+        DispatchQueue.global().async { if OpenFile(path: pipe) == nil { refused.fulfill() } }
+        await fulfillment(of: [refused], timeout: 30)
+        close(open(pipe, O_WRONLY | O_NONBLOCK)) // ends the wait if there is one
     }
 
     func testTheViewFollowsItsDocumentAndFile() async throws {
@@ -198,10 +204,14 @@ final class FileWatcherTests: XCTestCase {
         }
         XCTAssertEqual([first.text, second.text], ["one", "other"])
 
+        let lastWatch = try XCTUnwrap(watcher.watch)
         page.update(ContentView(document: second, fileURL: nil))
-        await reportsAreDone()
+        try await wait { watcher.watch == nil }
         try Data("changed".utf8).write(to: other)
-        await check(watcher, times: 5)
+        for _ in 1...5 {
+            lastWatch.checkNow()
+            await reportsAreDone()
+        }
         XCTAssertEqual(second.text, "other")
     }
 
