@@ -76,19 +76,20 @@
   });
 
   // Raw HTML stays off, so markdown-it shows comments as text. Hide them in the two usual places: on lines of their own,
-  // where they can contain anything, and at the end of a text, if nothing in them could belong to a link or code.
-  md.block.ruler.at('html_block', hideCommentLines, { alt: ['paragraph', 'reference', 'blockquote'] });
-  md.core.ruler.before('inline', 'comment_at_end', state => {
-    for (const block of state.tokens) {
-      if (block.type === 'inline' && block.content.endsWith('-->')) {
-        block.content = block.content.replace(/(?:^|\s)<!--[^<>`\\[\]()\n]*-->$/, '').trimEnd();
-      }
-    }
+  // outside lists and quotes, and at the end of a heading, if nothing in them could belong to a link or code.
+  md.block.ruler.before('table', 'comment', hideCommentLines, { alt: ['paragraph', 'reference', 'blockquote'] });
+  md.core.ruler.before('inline', 'comment_after_heading', state => {
+    state.tokens.forEach((block, i) => {
+      if (block.type !== 'inline' || state.tokens[i - 1].type !== 'heading_open') return;
+      const start = block.content.indexOf('<!--');
+      const isAlone = start === 0 || /\s/.test(block.content[start - 1]);
+      if (isAlone && /^<!--(?:-?>|[^<>`\\[\]()\n]*-->)$/.test(block.content.slice(start))) block.content = block.content.slice(0, start).trimEnd();
+    });
   });
 
   function hideCommentLines(state, startLine, endLine, silent) {
     const start = state.bMarks[startLine] + state.tShift[startLine];
-    if (state.sCount[startLine] - state.blkIndent >= 4 || !state.src.startsWith('<!--', start)) return false;
+    if (state.level > 0 || state.sCount[startLine] > 3 || !state.src.startsWith('<!--', start)) return false;
     // "<!-->" is a complete comment. Keeping the end that was found last keeps many unfinished comments fast.
     const from = start + 2;
     let end = state.commentEnd;
@@ -98,15 +99,10 @@
       restOfLine.lastIndex = at + 3;
       end = state.commentEnd = { from, at: at < 0 ? Infinity : at, isLast: restOfLine.test(state.src) };
     }
-    if (end.at > state.eMarks[endLine - 1] || !end.isLast) return false;
-    // Markdown also asks while it reads the list item above. A comment further left is then not a part of that item.
-    const indent = state.sCount[startLine] < state.blkIndent ? 0 : state.blkIndent;
-    let line = startLine;
-    while (state.eMarks[line] < end.at) {
-      line++;
-      if (state.sCount[line] < indent && !state.isEmpty(line)) return false; // the list item or quote ends first
-    }
-    if (!silent) state.line = line + 1;
+    if (end.at === Infinity || !end.isLast) return false;
+    if (silent) return true;
+    state.line = startLine + 1;
+    while (state.eMarks[state.line - 1] < end.at) state.line++;
     return true;
   }
 
