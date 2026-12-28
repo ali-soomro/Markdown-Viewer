@@ -54,16 +54,18 @@ final class FileWatcherTests: XCTestCase {
         }
     }
 
-    /// A check is never early. A busy computer can make some late, so the eight quickest in a row count.
+    /// No check is ever early, so the ninth cannot come before two and a quarter seconds. A busy computer can make some
+    /// checks late, so for the other limit the quickest eight in a row count.
     func testChecksFourTimesASecond() async throws {
+        XCTAssertEqual(FileWatcher.interval, 0.25)
         let watcher = FileWatcher()
-        let isDone = expectation(description: "Eight checks in a row take two seconds, or a bit more")
+        let isDone = expectation(description: "Eight checks in a row take no more than two seconds and a bit")
         var times: [ContinuousClock.Instant] = [] // only used by the checks
         var ninth: ContinuousClock.Instant?
         watcher.steps.look = { path in
             guard ninth == nil else { return FileVersion(path: path) }
             times.append(ContinuousClock.now)
-            if times.count > 8, times[times.count - 1] - times[times.count - 9] < .milliseconds(2600) {
+            if times.count > 8, times[times.count - 1] - times[times.count - 9] < .milliseconds(2100) {
                 ninth = times[8]
                 isDone.fulfill()
             }
@@ -71,8 +73,8 @@ final class FileWatcherTests: XCTestCase {
         }
         let start = ContinuousClock.now
         watcher.start(url: file) { _ in }
-        await fulfillment(of: [isDone], timeout: 20)
-        XCTAssertGreaterThan(try XCTUnwrap(ninth) - start, .milliseconds(2200), "Nine checks take two and a quarter seconds")
+        await fulfillment(of: [isDone], timeout: 60)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(ninth) - start, .milliseconds(2250))
     }
 
     func testOnlyTheReportIsOnTheMainThread() async throws {
@@ -113,11 +115,11 @@ final class FileWatcherTests: XCTestCase {
         var seen: [String] = []
         watcher.start(url: file, interval: 3600) { seen.append($0) }
         await check(watcher, times: 20)
-        for text in ["one", "two"] {
+        for text in ["one", "another"] {
             try write(text)
             await check(watcher, times: 2)
         }
-        XCTAssertEqual(seen, ["one", "two"])
+        XCTAssertEqual(seen, ["one", "another"])
     }
 
     // The tests below make each check themselves.
@@ -326,7 +328,8 @@ final class FileWatcherTests: XCTestCase {
         let first = MarkdownDocument(), second = MarkdownDocument(), watcher = FileWatcher()
         let page = PageHost(ContentView(document: first, fileURL: file, watcher: watcher))
         try await wait { first.text == "one" }
-        // SwiftUI can replace the document object of a window.
+        // SwiftUI can replace the document object of a window. Nothing else changes here.
+        second.text = "one"
         page.update(ContentView(document: second, fileURL: file))
         try write("two")
         try await wait { second.text == "two" }
