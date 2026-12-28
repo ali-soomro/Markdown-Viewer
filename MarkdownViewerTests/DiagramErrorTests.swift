@@ -30,16 +30,31 @@ final class DiagramErrorTests: XCTestCase {
         // The page may still render "start" again, so this keeps hold of the quote that the diagram is in.
         try await page.evaluate("""
             performance.now = () => 1234; // The ids of the diagrams used to contain the time.
+            Math.random = () => 0.5;
             window.render('```mermaid\\ngraph TD; A[Open\\n```');
-            window.render('> # dmermaid-1-1234\\n> ```mermaid\\n> graph TD; A[Open]\\n> ```');
+            window.render('> # dmermaid-1-1234\\n> # dmermaid-2\\n> # dmermaid-i\\n> ```mermaid\\n> graph TD; A[Open]\\n> ```');
             window.__quote = document.querySelector('#content blockquote');
             0
             """)
         try await page.wait(until: "window.__quote.querySelector('.mermaid')", timeout: 60)
         let texts = try await page.evaluate("Array.from(window.__quote.querySelectorAll('h1, .mermaid svg .node'), e => e.textContent.trim())") as? [String]
-        XCTAssertEqual(texts, ["dmermaid-1-1234", "Open"])
+        XCTAssertEqual(texts, ["dmermaid-1-1234", "dmermaid-2", "dmermaid-i", "Open"])
         let outside = try await page.evaluate("document.querySelectorAll('body > :not(#content)').length") as? Int
         XCTAssertEqual(outside, 0)
+    }
+
+    /// A chart keeps the ids that its author gives to the tasks.
+    func testDiagramDoesNotRemoveATaskOfAnotherOne() async throws {
+        let page = PageHost(markdown: "start")
+        try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+        let tasks = ["dMermaid-2", "Mermaid-3", "iMermaid-4"]
+        let chart = "gantt\n  dateFormat YYYY-MM-DD\n" + tasks.map { "  Task :\($0), 2024-01-01, 1d\n" }.joined()
+        page.update(markdown: "> chart\n\n" + fence(chart) + fence("graph TD\n  A[Open]"))
+        let left = try await value(of: """
+            document.querySelectorAll('#content blockquote ~ .mermaid svg').length === 2
+              ? \(tasks).map(id => document.getElementById(id)?.tagName ?? 'none') : null
+            """, on: page) as? [String]
+        XCTAssertEqual(left, ["rect", "rect", "rect"])
     }
 
     func testErrorHasTheDangerColourOfTheTheme() async throws {
