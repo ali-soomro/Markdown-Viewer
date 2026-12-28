@@ -243,5 +243,6 @@
     _origRender(markdown);
   };
 
-  window.webkit?.messageHandlers?.ready?.postMessage('ready');
+  // Rendering needs the element for the document, which comes after the scripts.
+  document.addEventListener('DOMContentLoaded', () => window.webkit?.messageHandlers?.ready?.postMessage('ready'));
 })();

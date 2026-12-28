@@ -185,6 +185,18 @@ final class ScriptInjectionTests: XCTestCase {
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'")
     }
 
+    /// Rendering needs the element for the document, which WebKit may not have read yet when the scripts run.
+    func testTheFirstRenderWaitsUntilThePageIsComplete() async throws {
+        for isHeldBack in [false, true] {
+            let coordinator = RecordingCoordinator()
+            if isHeldBack { coordinator.firstScript = "document.addEventListener('DOMContentLoaded', event => event.stopImmediatePropagation());" }
+            let page = PageHost(WebView(markdown: "start", baseDirectory: nil, newCoordinator: { coordinator }))
+            try await page.wait(until: "document.querySelector('#content p')", timeout: 30)
+            try await page.settle()
+            XCTAssertEqual(coordinator.renders, isHeldBack ? 1 : 2, "One is for the message of the page, and one for the end of its load")
+        }
+    }
+
     /// WebKit would load a web address that is dropped on the page, maybe even before the template, and put text into fields.
     func testNothingCanBeDroppedOnThePage() async throws {
         for moment in ["before the template is loaded", "while WebKit asks about it", "after that"] {

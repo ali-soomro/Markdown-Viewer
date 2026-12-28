@@ -91,8 +91,15 @@ final class RecordingCoordinator: WebView.Coordinator {
     /// The document that the page shows from the moment it has finished loading.
     var lastMarkdown: String?
 
+    /// Runs before anything else in the page.
+    var firstScript: String?
+
     override weak var webView: WKWebView? {
         didSet {
+            if let firstScript {
+                webView?.configuration.userContentController.addUserScript(
+                    WKUserScript(source: firstScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
             guard let firstFrame else { return }
             let source = "{ const f = document.createElement('iframe'); f.src = '\(firstFrame)'; document.documentElement.append(f); }"
             webView?.configuration.userContentController.addUserScript(
