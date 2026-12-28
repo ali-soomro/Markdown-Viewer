@@ -1,3 +1,4 @@
+import Network
 import XCTest
 
 /// Images, and the styles that diagrams bring along, still work. ScriptInjectionTests checks where they may come from.
@@ -38,22 +39,23 @@ final class AllowedContentTests: XCTestCase {
         """)
     }
 
-    /// Nothing answers at these addresses. The policy decides before that, and addresses that it does not
-    /// allow show that it was asked about everything.
-    func testImagesStylesAndFontsFromTheWebAreNotBlocked() async throws {
-        let page = try await PageHost.recordingBlocked()
+    func testImageStylesheetAndFontFromAServer() async throws {
+        let server = try await TestServer(files: [
+            "/a.png": ("image/png", image()),
+            "/a.css": ("text/css", Data("#styled { outline: 5px solid red }".utf8)),
+            "/a.ttf": ("font/ttf", XCTUnwrap(Data(base64Encoded: boxesFont))),
+        ])
+        let page = PageHost(markdown: "text")
+        try await page.wait(until: "document.querySelector('#content p')")
+        try await page.settle()
         try await page.evaluate("""
-        document.getElementById('content').innerHTML = ['http', 'https', 'x-other'].map(scheme => {
-          const start = scheme + '://127.0.0.1:9/a';
-          return `<img src="${start}.png"><style>@import "${start}.css";</style>
-            <style>@font-face { font-family: ${scheme}; src: url(${start}.ttf) } .${scheme} { font-family: ${scheme} }</style><b class="${scheme}">text</b>`;
-        }).join(''); 0
+        document.getElementById('content').innerHTML = `<img src="\(server.address)/a.png">
+          <style>@import "\(server.address)/a.css";</style><p id="styled">text</p>
+          <style>@font-face { font-family: Boxes; src: url(\(server.address)/a.ttf) } #boxes { font: 16px Boxes }</style><span id="boxes">One</span>`; 0
         """)
-        for kind in ["img", "style", "font"] {
-            try await page.wait(until: "window.__blocked.some(b => b.startsWith('\(kind)-src') && b.includes('x-other:'))", timeout: 20)
-        }
-        let blocked = try await page.evaluate("window.__blocked.filter(b => !b.includes('x-other:'))") as? [String]
-        XCTAssertEqual(blocked, [])
+        try await page.wait(until: "document.querySelector('#content img').naturalWidth === 7", timeout: 20)
+        try await page.wait(until: "getComputedStyle(document.getElementById('styled')).outlineWidth === '5px'", timeout: 20)
+        try await page.wait(until: "Math.round(document.getElementById('boxes').getBoundingClientRect().width) === 96", timeout: 20)
     }
 
     /// Made for this test: a TrueType font in which every letter is the same wide box.
@@ -73,4 +75,38 @@ final class AllowedContentTests: XCTestCase {
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
     }
+}
+
+/// Serves a few files on this computer only.
+private final class TestServer {
+    private let listener: NWListener
+    var address: String { "http://127.0.0.1:\(listener.port?.rawValue ?? 0)" }
+
+    init(files: [String: (type: String, data: Data)]) async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .main)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { request, _, _, _ in
+                // The first line is like "GET /a.png HTTP/1.1".
+                let words = String(decoding: request ?? Data(), as: UTF8.self).split(separator: " ")
+                let file = words.count > 1 ? files[String(words[1])] : nil
+                // Fonts are only used if the server allows that for pages from elsewhere.
+                let head = "HTTP/1.1 \(file == nil ? "404 Not Found" : "200 OK")\r\nContent-Type: \(file?.type ?? "text/plain")\r\n"
+                    + "Content-Length: \(file?.data.count ?? 0)\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(head.utf8) + (file?.data ?? Data()), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        await withCheckedContinuation { ready in
+            listener.stateUpdateHandler = { [listener] state in
+                guard state != .setup else { return }
+                listener.stateUpdateHandler = nil
+                ready.resume()
+            }
+            listener.start(queue: .main)
+        }
+    }
+
+    deinit { listener.cancel() }
 }
