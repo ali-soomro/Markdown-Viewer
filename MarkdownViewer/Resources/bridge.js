@@ -40,12 +40,13 @@
   // A file can also start with a rule, so the first line that is not empty or a YAML comment must look like "key: value".
   function showFrontMatter(state, startLine) {
     if (startLine > 0) return false;
-    const found = /^\uFEFF?---\n([^]*?)\n(?:---|\.\.\.)(?:\n|$)/.exec(state.src);
+    const found = /^---\n([^]*?)\n(?:---|\.\.\.)(?:\n|$)/.exec(state.src);
     if (!found) return false;
     const lines = found[1].split('\n');
     const isBlank = line => /^[ \t]*$/.test(line);
     const first = lines.find(line => !isBlank(line) && !line.startsWith('#'));
-    if (!first || !/^\p{L}[^\n]*:(?:[ \t]|$)/u.test(first) || isBlank(lines[0]) || isBlank(lines[lines.length - 1])) return false;
+    if (!first || !/^\p{L}/u.test(first) || !/:(?:[ \t]|$)/.test(first)) return false;
+    if (isBlank(lines[0]) || isBlank(lines[lines.length - 1])) return false;
     state.push('code_block', 'code', 0).content = found[1] + '\n'; // without colors, which can take long for long lines
     state.line = lines.length + 2;
     return true;

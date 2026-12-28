@@ -10,12 +10,11 @@ final class FrontMatterTests: XCTestCase {
                             ("title: Hello\n--- \nauthor: Ada", "---"),
                             ("# Two comments\n# as in: Jekyll's template\n \t\n\nlayout: home", "---"),
                             ("# comment\(String(repeating: "\n", count: 100_000))title: Hello", "---"),
+                            ("title: \(String(repeating: "😀", count: 100_000))", "---"),
                             ("date created: 2024-01-01", "---"),
                             ("作者\u{2028}a: me", "---")] {
-            for start in ["---", "\u{FEFF}---"] {
-                let shown = try await renderBlocks("\(start)\n\(body)\n\(end)\n# Title\n\n---\n")
-                XCTAssertEqual(shown, "PRE: \(body)\n|H1: Title|HR: ")
-            }
+            let shown = try await renderBlocks("---\n\(body)\n\(end)\n# Title\n\n---\n")
+            XCTAssertEqual(shown, "PRE: \(body)\n|H1: Title|HR: ")
         }
         let onlyFrontMatter = try await renderBlocks("---\r\ntitle: Hello\r\n---")
         XCTAssertEqual(onlyFrontMatter, "PRE: title: Hello\n")
@@ -26,6 +25,7 @@ final class FrontMatterTests: XCTestCase {
                      "---\nNote: text\n\n---\n\nText\n---",
                      "---\nNote: text\n \n---",
                      "--- \nNote: text\n---",
+                     "\u{FEFF}---\nText\n\n---\nNote: text\n---",
                      "---\nText\nNote: text\n---",
                      "---\n# Title: text\nText\n---",
                      "---\n# Comment\n  title: Hello\n---",
