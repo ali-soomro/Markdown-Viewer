@@ -106,13 +106,6 @@ struct WebView: NSViewRepresentable, Equatable {
             templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: expectedTemplate)
         }
 
-        /// Any other page would run without the template's content security policy. WebKit can spell the folder
-        /// differently, for example without "..", so this compares the paths.
-        func isTemplate(_ address: URL) -> Bool {
-            guard let expectedTemplate, address.isFileURL, address.query == expectedTemplate.query else { return false }
-            return address.standardizedFileURL.path == expectedTemplate.standardizedFileURL.path
-        }
-
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard navigation === templateNavigation else { return }
             bridgeReady = true
@@ -140,7 +133,9 @@ struct WebView: NSViewRepresentable, Equatable {
                 decisionHandler(.cancel)
                 return
             }
-            let isAllowed = navigationAction.targetFrame?.isMainFrame == true && navigationAction.request.url.map(isTemplate) == true
+            // Any other page would run without the template's content security policy. WebKit leaves out "..".
+            let isAllowed = expectedTemplate != nil && navigationAction.targetFrame?.isMainFrame == true
+                && navigationAction.request.url?.standardized == expectedTemplate?.standardized
             if isAllowed { expectedTemplate = nil }
             decisionHandler(isAllowed ? .allow : .cancel)
         }
@@ -163,6 +158,7 @@ struct WebView: NSViewRepresentable, Equatable {
 private final class PageView: WKWebView {
     // WebKit would load a web address that is dropped here, maybe even before the template, and put text into fields.
     override func draggingEntered(_ drag: NSDraggingInfo) -> NSDragOperation { [] }
+    override func draggingExited(_ drag: NSDraggingInfo?) {}
     override func draggingUpdated(_ drag: NSDraggingInfo) -> NSDragOperation { [] }
     override func prepareForDragOperation(_ drag: NSDraggingInfo) -> Bool { false }
     override func performDragOperation(_ drag: NSDraggingInfo) -> Bool { false }

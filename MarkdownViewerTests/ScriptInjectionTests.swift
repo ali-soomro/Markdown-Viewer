@@ -198,6 +198,8 @@ final class ScriptInjectionTests: XCTestCase {
             XCTAssertEqual(webView.draggingUpdated(drag), [])
             XCTAssertFalse(webView.prepareForDragOperation(drag))
             XCTAssertFalse(webView.performDragOperation(drag))
+            webView.draggingExited(drag)
+            XCTAssertEqual(drag.numberOfValidItemsForDrop, 3, "The drag goes on elsewhere")
             try await Task.sleep(nanoseconds: 500_000_000)
             let value = try await page.evaluate("document.querySelector('textarea').value") as? String
             XCTAssertEqual(value, "")
@@ -222,16 +224,22 @@ final class ScriptInjectionTests: XCTestCase {
         }
     }
 
-    /// While the app waits for its template, only that is allowed.
-    func testOnlyTheTemplateIsAllowedWhenItIsExpected() async throws {
-        let coordinator = RecordingCoordinator(), page = WKWebView()
+    /// Asks the app as WebKit does, while it waits for the question about its template.
+    func testOnlyTheTemplateIsAllowedAndOnlyOnce() {
+        let coordinator = WebView.Coordinator(), page = WKWebView(), mark = coordinator.templateMark
         coordinator.webView = page
-        coordinator.loadTemplate(for: URL(fileURLWithPath: "/tmp", isDirectory: true))
-        page.navigationDelegate = coordinator
-        for address in ["http://127.0.0.1/?\(coordinator.templateMark)", "file:///usr/?\(coordinator.templateMark)", "file:///tmp/?x"] {
-            XCTAssertFalse(coordinator.isTemplate(try XCTUnwrap(URL(string: address))), address)
+        coordinator.loadTemplate(for: URL(fileURLWithPath: "/tmp/a/../b", isDirectory: true))
+        func answer(_ address: String, inMainFrame: Bool = true) -> WKNavigationActionPolicy? {
+            var answer: WKNavigationActionPolicy?
+            coordinator.webView(page, decidePolicyFor: FakeAction.to(address, inMainFrame: inMainFrame)) { answer = $0 }
+            return answer
         }
-        XCTAssertTrue(coordinator.isTemplate(try XCTUnwrap(URL(string: "file:///tmp/?\(coordinator.templateMark)"))))
+        for address in ["http://127.0.0.1/tmp/b/?\(mark)", "file://server/tmp/b/?\(mark)", "file:///tmp/?\(mark)", "file:///tmp/b/c/?\(mark)", "file:///tmp/b/", "file:///tmp/b/?x"] {
+            XCTAssertEqual(answer(address), .cancel, address)
+        }
+        XCTAssertEqual(answer("file:///tmp/b/?\(mark)", inMainFrame: false), .cancel)
+        XCTAssertEqual(answer("file:///tmp/b/?\(mark)"), .allow)
+        XCTAssertEqual(answer("file:///tmp/b/?\(mark)"), .cancel)
     }
 
     func testThePageOpensInAFolderWithAnyNameAndFindsWhatIsThere() async throws {
@@ -349,6 +357,31 @@ final class ScriptInjectionTests: XCTestCase {
     }
 }
 
+/// A question by WebKit that a test makes up.
+private final class FakeAction: WKNavigationAction {
+    private final class Frame: WKFrameInfo {
+        var isMain = true
+        override var isMainFrame: Bool { isMain }
+    }
+
+    /// WebKit cannot clean up what it has not made, so these stay.
+    private static var all: [NSObject] = []
+    private var address: URLRequest?
+    private let frame = Frame()
+
+    static func to(_ address: String, inMainFrame: Bool) -> FakeAction {
+        let action = FakeAction()
+        action.address = URL(string: address).map { URLRequest(url: $0) }
+        action.frame.isMain = inMainFrame
+        all += [action, action.frame]
+        return action
+    }
+
+    override var request: URLRequest { address ?? URLRequest(url: URL(fileURLWithPath: "/")) }
+    override var targetFrame: WKFrameInfo? { frame }
+    override var navigationType: WKNavigationType { .other }
+}
+
 /// Something that is dragged over the middle of a view.
 private final class Drag: NSObject, NSDraggingInfo {
     let draggingPasteboard = NSPasteboard.withUniqueName()
@@ -361,7 +394,7 @@ private final class Drag: NSObject, NSDraggingInfo {
     let draggingSequenceNumber = 1
     var draggingFormation = NSDraggingFormation.default
     var animatesToDestination = false
-    var numberOfValidItemsForDrop = 1
+    var numberOfValidItemsForDrop = 3
     let springLoadingHighlight = NSSpringLoadingHighlight.none
 
     init(of text: String, as type: NSPasteboard.PasteboardType, over view: NSView) {
