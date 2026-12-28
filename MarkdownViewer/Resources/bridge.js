@@ -224,7 +224,7 @@
       try {
         await (endlessDiagramsRefused ??= refuseEndlessDiagrams());
         const diagram = await inTurn(() => block.isConnected && window.mermaid.render(id, src, drawing));
-        if (!diagram || !block.isConnected) return; // The document was rendered again, or there is a new page.
+        if (!diagram) return; // The document was rendered again.
         container.innerHTML = diagram.svg;
       } catch (e) {
         // Mermaid can leave a graphic for measuring text or its element "cy" at the end of the page. It needs them only

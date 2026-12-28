@@ -118,7 +118,8 @@ struct WebView: NSViewRepresentable, Equatable {
             guard let webView else { return }
             webView.removeFromSuperview() // at once, because the rest has to wait for WebKit
             webView.stopLoading()
-            webView.evaluateJavaScript("document.body?.remove()", completionHandler: nil) // also drawings that are under way
+            // This ends all scripts and requests of the page, but would also start a new process.
+            if (webView as? PageView)?.hasEnded != true { webView.loadHTMLString("", baseURL: nil) }
         }
 
         /// Paths in the document start at its folder.
@@ -155,7 +156,9 @@ struct WebView: NSViewRepresentable, Equatable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard !isRetired else { return decisionHandler(.cancel) }
+            guard !isRetired else {
+                return decisionHandler(navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
+            }
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
                 follow(url)
                 decisionHandler(.cancel)
@@ -187,12 +190,12 @@ private final class PageView: WKWebView {
     private var keyboard: NSKeyValueObservation?
     /// The menu would stay on the screen, even without the page.
     private weak var openMenu: NSMenu?
-    var hasEnded = false { didSet { openMenu?.cancelTracking() } }
+    var hasEnded = false { didSet { openMenu?.cancelTrackingWithoutAnimation() } }
 
     /// Takes the keyboard whenever nothing else in the window has it, for example when the page before this one is gone.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { openMenu?.cancelTracking() }
+        if window == nil { openMenu?.cancelTrackingWithoutAnimation() }
         keyboard = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
             DispatchQueue.main.async { // Something else may be about to get it.
                 guard let self, let window = self.window, window.firstResponder === window else { return }

@@ -46,7 +46,8 @@ private final class StoppableWebView: WKWebView {
 private final class TrackedMenu: NSMenu {
     private(set) var wasClosed = false
 
-    override func cancelTracking() { wasClosed = true }
+    /// Otherwise it would still fade out, and get clicks until then.
+    override func cancelTrackingWithoutAnimation() { wasClosed = true }
 }
 
 /// Keeps a question by WebKit, so that a test can answer it later. WebKit insists on an answer.
@@ -308,7 +309,7 @@ final class PageRecoveryTests: XCTestCase {
         try await page.evaluate("new Image().src = 'local-image:///?large.png'; 0")
         await fulfillment(of: [opened, isReading], timeout: 60)
         XCTAssertEqual(images.running.count, 1)
-        try await page.evaluate("window.isLate = false; window.render = text => { isLate ||= text === 'late' }; 0")
+        try await page.evaluate("window.isLate = false; 0")
 
         let newPage = WebView.Coordinator()
         newPage.recovery = recovery
@@ -325,9 +326,11 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(workspace.requests, [])
         coordinator.pendingMarkdown = "late"
         coordinator.webView(webView, didFinish: coordinator.templateNavigation)
-        let isAnswered = expectation(description: "The old page answers")
-        webView.evaluateJavaScript("[document.body === null, isLate]") { state, _ in
-            XCTAssertEqual(state as? [Bool], [true, false], "Diagrams are drawn at the end of the body, not in the document")
+        // Nothing that is under way in the old page can go on once WebKit has an empty one in its place.
+        for _ in 0..<1500 where webView.url?.absoluteString != "about:blank" || webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
+        let isAnswered = expectation(description: "The empty page answers")
+        webView.evaluateJavaScript("[location.href, typeof isLate, typeof render, document.body.innerHTML].join()") { state, _ in
+            XCTAssertEqual(state as? String, "about:blank,undefined,undefined,")
             isAnswered.fulfill()
         }
         await fulfillment(of: [isAnswered], timeout: 60)
@@ -340,26 +343,6 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(recovery.pages, 0)
         newPage.webViewWebContentProcessDidTerminate(webView)
         XCTAssertEqual(recovery.pages, 1)
-    }
-
-    /// The page can only find that out when the diagram is done.
-    func testADiagramThatIsNotNeededAnyMoreIsNotPutIntoThePage() async throws {
-        let page = PageHost(markdown: "text")
-        try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
-        try await page.settle()
-        try await page.evaluate("""
-            window.isUsed = false;
-            mermaid.render = () => new Promise(resolve => {
-              window.finish = () => { resolve({ get svg() { isUsed = true; return ''; } }); setTimeout(() => { window.isFinished = true; }); };
-            });
-            render('```mermaid\\ngraph TD; a\\n```'); 0
-            """)
-        for (script, condition) in [("document.body.remove()", "window.finish"), ("finish()", "document.body === null"), ("0", "window.isFinished")] {
-            try await page.wait(until: condition, timeout: 60)
-            try await page.evaluate(script + "; 0")
-        }
-        let isUsed = try await page.evaluate("isUsed") as? Bool
-        XCTAssertEqual(isUsed, false)
     }
 
     func testTheMenuOfAPageClosesWhenItsProcessEnds() async throws {
@@ -444,6 +427,29 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(recovery.pages, 5)
         recovery.processEnded()
         XCTAssertEqual(recovery.pages, 6)
+    }
+
+    func testTheFourthEndWithinAMinuteIsTooMany() {
+        for (last, pages) in [(59.9, 3), (60, 4)] {
+            var time = start
+            let recovery = PageRecovery(now: { time })
+            for second in [0, 15, 30, last] {
+                time = start + .seconds(second)
+                recovery.processEnded()
+            }
+            XCTAssertEqual(recovery.pages, pages, "\(last)")
+        }
+    }
+
+    func testAnEmptyPageGetsNoNewProcessWhenItGoes() async throws {
+        let page = open("text", in: old)
+        try await waitUntilShown("text", from: old, on: page)
+        for end in 1...4 { try await endProcess(of: page, bringsNewPage: end < 4) }
+        let webView = try page.webView
+        update(page, to: "text", in: new)
+        try await waitUntilShown("text", from: new, on: page)
+        XCTAssertEqual(webView.value(forKey: "_webProcessIdentifier") as? Int32, 0)
+        XCTAssertNil(webView.window)
     }
 
     /// The old page can still report its end when the new one is there already.
