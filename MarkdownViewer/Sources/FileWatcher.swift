@@ -10,6 +10,7 @@ final class FileWatcher: ObservableObject {
         var look: (String) -> FileVersion? = { FileVersion(path: $0) }
         var open: (String) -> OpenFile? = { OpenFile(path: $0) }
         var decode: (Data) -> String = TextDecoder.decode
+        var isSame: (String, String) -> Bool = { $0.hasSameScalars(as: $1) }
     }
 
     var steps = Steps()
@@ -71,7 +72,7 @@ final class Watch {
               let data = file.read() else { return }
         rule.didReload(version)
         let text = steps.decode(data) // here, because it can take long, and so can the comparison
-        if let shown, text.hasSameScalars(as: shown) { return }
+        if let shown, steps.isSame(text, shown) { return }
         shown = text
         isReporting = true
         DispatchQueue.main.async { [self] in

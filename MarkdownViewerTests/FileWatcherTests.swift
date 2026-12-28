@@ -169,9 +169,13 @@ final class FileWatcherTests: XCTestCase {
             note("decode")
             return TextDecoder.decode(data)
         }
-        watcher.start(url: file) { _ in
+        watcher.steps.isSame = { new, shown in
+            note("compare")
+            return new.hasSameScalars(as: shown)
+        }
+        watcher.start(url: file, shown: "old") { _ in
             XCTAssertTrue(Thread.isMainThread)
-            XCTAssertEqual(steps, ["look", "look", "open", "read", "decode"])
+            XCTAssertEqual(steps, ["look", "look", "open", "read", "decode", "compare"])
             isReported = true
             watcher.stop()
         }
@@ -322,11 +326,11 @@ final class FileWatcherTests: XCTestCase {
         var seen: [String] = []
         watcher.start(url: file, interval: 3600) { seen.append($0) }
         await check(watcher, times: 2)
-        for text in ["1", "12", "123", "1234", "12345", "123456"] {
+        for text in ["1234", "12345", "123456", "1234567", "12345678", "123456789"] {
             try write(text)
             await check(watcher, times: 1)
         }
-        XCTAssertEqual(seen, ["one", "123", "123456"])
+        XCTAssertEqual(seen, ["one", "123456", "123456789"])
     }
 
     func testOtherEncodingsAreDecoded() async throws {
