@@ -8,6 +8,7 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
     static let scheme = "local-image"
     private let folder: URL
     private(set) var running: Set<ObjectIdentifier> = []
+    private var isStopped = false
     /// Does not wait, even for a pipe. Tests write down what is opened.
     var openFile: (String) -> Int32 = { Darwin.open($0, O_RDONLY | O_NONBLOCK) }
     var readPart: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
@@ -17,6 +18,7 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let address = task.request.url else { return }
+        guard !isStopped else { return task.didFailWithError(URLError(.cannotOpenFile)) } // WebKit tells the page nothing about .cancelled.
         running.insert(ObjectIdentifier(task))
         DispatchQueue.global(qos: .userInitiated).async { self.answer(task, for: address) }
     }
@@ -24,6 +26,9 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
         running.remove(ObjectIdentifier(task))
     }
+
+    /// WebKit does not do it when a page is replaced or closed.
+    func stopAll() { (running, isStopped) = ([], true) }
 
     private func answer(_ task: WKURLSchemeTask, for address: URL) {
         guard ifRunning(task, {}) else { return } // Do not even open the file for a request that was stopped before.

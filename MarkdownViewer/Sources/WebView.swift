@@ -7,6 +7,7 @@ struct WebView: NSViewRepresentable, Equatable {
     let baseDirectory: URL?
     /// Tests use one that takes notes from the first moment on.
     var newCoordinator: () -> Coordinator = { Coordinator() }
+    var recovery: PageRecovery?
 
     /// SwiftUI skips an update that compares equal, and strings do even if they spell é differently.
     static func == (old: WebView, new: WebView) -> Bool {
@@ -21,17 +22,23 @@ struct WebView: NSViewRepresentable, Equatable {
         userContent.add(context.coordinator, name: "ready")
         config.userContentController = userContent
         let folder = baseDirectory ?? Bundle.main.bundleURL
-        config.setURLSchemeHandler(LocalImages(folder: folder), forURLScheme: LocalImages.scheme)
+        let images = LocalImages(folder: folder)
+        config.setURLSchemeHandler(images, forURLScheme: LocalImages.scheme)
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
+        context.coordinator.images = images
+        context.coordinator.recovery = recovery
+        recovery?.use(context.coordinator, in: baseDirectory)
 
         context.coordinator.loadTemplate(for: folder)
         return webView
     }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.retire() }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.pendingMarkdown = markdown
@@ -95,22 +102,45 @@ struct WebView: NSViewRepresentable, Equatable {
         var bridgeReady = false
         var pendingMarkdown: String?
         var workspace = NSWorkspace.shared
+        var images: LocalImages?
+        var recovery: PageRecovery?
+        private(set) var isRetired = false
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
-        /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
-        private var expectedTemplate: URL?
+        /// Set while the app waits for WebKit's question about its own load, which it answers only once with yes.
+        private var expectedLoad: URL?
+
+        /// Called when a new page takes the place of this one, and when the window lets go of it.
+        func retire() {
+            guard !isRetired else { return }
+            isRetired = true
+            images?.stopAll()
+            guard let webView else { return }
+            webView.removeFromSuperview() // at once, because the rest has to wait for WebKit
+            webView.stopLoading()
+            expectedLoad = nil
+            // This ends all scripts and requests of the page, but would also start a new process.
+            guard (webView as? PageView)?.hasEnded != true else { return }
+            expectedLoad = URL(string: "about:blank")
+            webView.loadHTMLString("", baseURL: nil)
+        }
 
         /// Paths in the document start at its folder.
         func loadTemplate(for folder: URL) {
             templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: folder)
             // WebKit can write the address in another way, for example without "..", and will ask about that.
-            expectedTemplate = webView?.url ?? folder
+            expectedLoad = webView?.url ?? folder
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard navigation === templateNavigation else { return }
             bridgeReady = true
             flush()
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            (webView as? PageView)?.hasEnded = true
+            if !isRetired { recovery?.processEnded() }
         }
 
         func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -121,7 +151,7 @@ struct WebView: NSViewRepresentable, Equatable {
         }
 
         func flush() {
-            guard let webView, let md = pendingMarkdown else { return }
+            guard !isRetired, let webView, let md = pendingMarkdown else { return }
             guard let data = try? JSONSerialization.data(withJSONObject: [md], options: []),
                   let jsonArray = String(data: data, encoding: .utf8) else { return }
             let arg = String(jsonArray.dropFirst().dropLast())
@@ -130,14 +160,14 @@ struct WebView: NSViewRepresentable, Equatable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                follow(url)
+                if !isRetired { follow(url) }
                 decisionHandler(.cancel)
                 return
             }
             // Any other page would run without the template's content security policy.
-            let isAllowed = expectedTemplate != nil && navigationAction.targetFrame?.isMainFrame == true
-                && navigationAction.request.url == expectedTemplate
-            if isAllowed { expectedTemplate = nil }
+            let isAllowed = expectedLoad != nil && navigationAction.targetFrame?.isMainFrame == true
+                && navigationAction.request.url == expectedLoad
+            if isAllowed { expectedLoad = nil }
             decisionHandler(isAllowed ? .allow : .cancel)
         }
 
@@ -156,7 +186,24 @@ struct WebView: NSViewRepresentable, Equatable {
     }
 }
 
-private final class PageView: WKWebView {
+class PageView: WKWebView {
+    private var keyboard: NSKeyValueObservation?
+    /// The menu would stay on the screen, even without the page.
+    private weak var openMenu: NSMenu?
+    var hasEnded = false { didSet { openMenu?.cancelTrackingWithoutAnimation() } }
+
+    /// Takes the keyboard whenever nothing else in the window has it, for example when the page before this one is gone.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { openMenu?.cancelTrackingWithoutAnimation() }
+        keyboard = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
+            DispatchQueue.main.async { // Something else may be about to get it.
+                guard let self, let window = self.window, window.firstResponder === window else { return }
+                window.makeFirstResponder(self)
+            }
+        }
+    }
+
     // WebKit would load a web address that is dropped here, maybe even before the template, and put text into fields.
     override func draggingEntered(_ drag: NSDraggingInfo) -> NSDragOperation { [] }
     override func draggingExited(_ drag: NSDraggingInfo?) {}
@@ -167,7 +214,8 @@ private final class PageView: WKWebView {
     /// The page can only be loaded once, so do not offer to reload it.
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
-        menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
+        menu.items.removeAll { hasEnded || window == nil || $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
+        openMenu = menu
     }
 
     /// Typing in a field on the page would otherwise add undo steps to the document, which mark it as edited, and
