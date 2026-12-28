@@ -11,9 +11,13 @@ private final class CountingRecovery: PageRecovery {
     }
 }
 
-private final class Click: WKNavigationAction {
-    override var navigationType: WKNavigationType { .linkActivated }
-    override var request: URLRequest { URLRequest(url: URL(string: "https://example.invalid/")!) }
+/// Keeps a click, as if WebKit asked about it later.
+private final class ClickHolder: NSObject, WKNavigationDelegate {
+    private(set) var held: (action: WKNavigationAction, decide: (WKNavigationActionPolicy) -> Void)?
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        held = (navigationAction, decisionHandler)
+    }
 }
 
 /// The document gets a new page when it moves to another folder, and when WebKit's process for the page ends.
@@ -49,7 +53,7 @@ final class PageRecoveryTests: XCTestCase {
             try page.coordinator.workspace = workspace
             try await page.evaluate("document.querySelector('#content a').click()")
             for _ in 0..<1500 where workspace.requests.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
-            XCTAssertEqual(workspace.requests, ["open \(file.absoluteString) in \(Bundle.main.bundlePath)"])
+            XCTAssertEqual(workspace.requests, ["open \(file.resolvingSymlinksInPath().absoluteString) in \(Bundle.main.bundlePath)"])
         }
     }
 
@@ -196,40 +200,53 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(recovery.pages, 1)
     }
 
-    /// SwiftUI makes the new page before it lets go of the old one.
-    func testOnlyTheNewestPageDoesAnything() async throws {
-        var coordinators: [WebView.Coordinator] = []
-        func pages(_ count: Int) -> some View {
-            VStack {
-                ForEach(0..<count, id: \.self) { _ in
-                    WebView(markdown: "text", baseDirectory: nil, newCoordinator: {
-                        coordinators.append(WebView.Coordinator())
-                        return coordinators.last!
-                    }, recovery: self.recovery)
-                }
-            }
+    /// SwiftUI makes the new page before it lets go of the old one. Here each has its own window, so that both stay.
+    func testAPageDoesNothingMoreOnceThereIsANewOne() async throws {
+        func open() async throws -> PageHost {
+            let host = PageHost(WebView(markdown: "[text](https://example.invalid/)", baseDirectory: old, recovery: recovery))
+            try await host.wait(until: "document.querySelector('#content a')", timeout: 60)
+            try await host.settle()
+            return host
         }
-        let host = PageHost(pages(1))
-        host.update(pages(2))
-        for _ in 0..<1500 where coordinators.count < 2 || coordinators.last?.webView?.window == nil { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertEqual(coordinators.count, 2)
-        // Both pages are told that nothing has the keyboard, the old one first.
-        let newView = try XCTUnwrap(coordinators.last?.webView), window = try XCTUnwrap(newView.window)
-        for _ in 1...3 {
-            XCTAssertTrue(window.makeFirstResponder(nil))
-            for _ in 0..<500 where window.firstResponder === window { try await Task.sleep(nanoseconds: 20_000_000) }
-            XCTAssertIdentical(window.firstResponder, newView)
+        let page = try await open(), webView = try page.webView, coordinator = try page.coordinator, window = try XCTUnwrap(webView.window)
+        let workspace = RecordingWorkspace(), clicks = ClickHolder(), images = try XCTUnwrap(coordinator.images)
+        coordinator.workspace = workspace
+        webView.navigationDelegate = clicks
+        try await page.evaluate("document.querySelector('#content a').click()")
+        let isOpening = expectation(description: "An image is being opened"), answer = DispatchSemaphore(value: 0), openFile = images.openFile
+        images.openFile = {
+            isOpening.fulfill()
+            _ = answer.wait(timeout: .now() + 60)
+            return openFile($0)
         }
-        for (coordinator, pages) in zip(coordinators, [0, 1]) {
-            coordinator.webViewWebContentProcessDidTerminate(try XCTUnwrap(coordinator.webView))
-            XCTAssertEqual(recovery.pages, pages)
-            let workspace = RecordingWorkspace()
-            coordinator.workspace = workspace
-            var policy: WKNavigationActionPolicy?
-            coordinator.webView(try XCTUnwrap(coordinator.webView), decidePolicyFor: Click()) { policy = $0 }
-            XCTAssertEqual(policy, .cancel)
-            XCTAssertEqual(workspace.requests, pages == 1 ? ["open https://example.invalid/"] : [])
+        try await page.evaluate("window.late = new Image(); late.src = 'local-image:///?a.png'; 0")
+        await fulfillment(of: [isOpening], timeout: 60)
+        for _ in 0..<1500 where clicks.held == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        webView.navigationDelegate = coordinator
+        XCTAssertEqual(images.running.count, 1)
+
+        let newPage = try await open()
+        XCTAssertTrue(images.running.isEmpty, "Nobody needs the image any more")
+        try await page.evaluate("later = new Image(); later.src = 'local-image:///?a.png#later'; 0") // must not be opened
+        answer.signal()
+        let click = try XCTUnwrap(clicks.held)
+        coordinator.webView(webView, decidePolicyFor: click.action) {
+            XCTAssertEqual($0, .cancel)
+            click.decide($0)
         }
+        XCTAssertEqual(workspace.requests, [])
+        coordinator.pendingMarkdown = "late"
+        coordinator.webView(webView, didFinish: coordinator.templateNavigation)
+        let text = try await page.evaluate("document.querySelector('#content').textContent.trim()") as? String
+        XCTAssertEqual(text, "text")
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertIdentical(window.firstResponder, window)
+        XCTAssertTrue(images.running.isEmpty)
+        coordinator.webViewWebContentProcessDidTerminate(webView)
+        XCTAssertEqual(recovery.pages, 0)
+        try newPage.coordinator.webViewWebContentProcessDidTerminate(newPage.webView)
+        XCTAssertEqual(recovery.pages, 1)
     }
 
     func testThePageTakesTheKeyboardOnlyWhenNothingElseHasIt() async throws {
@@ -273,6 +290,7 @@ final class PageRecoveryTests: XCTestCase {
 
     /// The old page can still report its end when the new one is there already.
     func testOnlyAPageInAnotherFolderStartsTheCountAgain() {
+        let recovery = PageRecovery(now: { [start] in start })
         let webView = WKWebView(), pages = (0..<6).map { _ in WebView.Coordinator() }
         func end(_ page: WebView.Coordinator) -> Bool {
             let before = recovery.pages

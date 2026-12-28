@@ -55,9 +55,9 @@ class PageRecovery: ObservableObject {
 
     init(now: @escaping () -> ContinuousClock.Instant = { .now }) { self.now = now }
 
-    /// SwiftUI makes a new page before it lets go of the old one, which must not do anything from now on.
+    /// SwiftUI makes a new page before it lets go of the old one, which must not do anything more.
     func use(_ newPage: WebView.Coordinator, in newFolder: URL?) {
-        page?.isRetired = true
+        page?.retire()
         if newFolder != folder { recentEnds = [] }
         (page, folder) = (newPage, newFolder)
     }

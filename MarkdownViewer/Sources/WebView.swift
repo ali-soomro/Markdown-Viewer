@@ -22,13 +22,15 @@ struct WebView: NSViewRepresentable, Equatable {
         userContent.add(context.coordinator, name: "ready")
         config.userContentController = userContent
         let folder = baseDirectory ?? Bundle.main.bundleURL
-        config.setURLSchemeHandler(LocalImages(folder: folder), forURLScheme: LocalImages.scheme)
+        let images = LocalImages(folder: folder)
+        config.setURLSchemeHandler(images, forURLScheme: LocalImages.scheme)
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
+        context.coordinator.images = images
         context.coordinator.recovery = recovery
         recovery?.use(context.coordinator, in: baseDirectory)
 
@@ -36,7 +38,7 @@ struct WebView: NSViewRepresentable, Equatable {
         return webView
     }
 
-    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.isRetired = true }
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.retire() }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.pendingMarkdown = markdown
@@ -100,13 +102,20 @@ struct WebView: NSViewRepresentable, Equatable {
         var bridgeReady = false
         var pendingMarkdown: String?
         var workspace = NSWorkspace.shared
+        var images: LocalImages?
         var recovery: PageRecovery?
-        /// Set when a new page takes the place of this one, or when the window lets go of it.
-        var isRetired = false
+        private(set) var isRetired = false
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
         /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
         private var expectedTemplate: URL?
+
+        /// When a new page takes the place of this one, or when the window lets go of it, it must not do anything more.
+        func retire() {
+            isRetired = true
+            webView?.stopLoading()
+            images?.stopAll()
+        }
 
         /// Paths in the document start at its folder.
         func loadTemplate(for folder: URL) {
@@ -133,7 +142,7 @@ struct WebView: NSViewRepresentable, Equatable {
         }
 
         func flush() {
-            guard let webView, let md = pendingMarkdown else { return }
+            guard !isRetired, let webView, let md = pendingMarkdown else { return }
             guard let data = try? JSONSerialization.data(withJSONObject: [md], options: []),
                   let jsonArray = String(data: data, encoding: .utf8) else { return }
             let arg = String(jsonArray.dropFirst().dropLast())
