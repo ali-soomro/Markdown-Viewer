@@ -1,3 +1,4 @@
+import CryptoKit
 import WebKit
 import XCTest
 
@@ -70,9 +71,10 @@ final class ScriptInjectionTests: XCTestCase {
         let policy = try await page.evaluate("document.querySelector('meta[http-equiv]').content") as? String
         var directives = try XCTUnwrap(policy).components(separatedBy: "; ")
         let script = directives.remove(at: try XCTUnwrap(directives.firstIndex { $0.hasPrefix("script-src ") }))
-        let sources = script.split(separator: " ").dropFirst()
-        XCTAssertEqual(sources.count, 6)
-        XCTAssertEqual(sources.filter { !$0.hasPrefix("'sha256-") }, [])
+        let scripts = try await page.evaluate("Array.from(document.scripts, script => script.textContent)") as? [String]
+        let hashes = try XCTUnwrap(scripts).map { "'sha256-\(Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString())'" }
+        XCTAssertEqual(hashes.count, 6)
+        XCTAssertEqual(script, "script-src " + hashes.joined(separator: " "))
         XCTAssertEqual(directives, [
             "default-src 'none'",
             "style-src 'unsafe-inline' http: https: file: data:",
@@ -82,6 +84,9 @@ final class ScriptInjectionTests: XCTestCase {
             "base-uri 'none'",
             "form-action 'none'",
         ])
+        // The policy does not apply to scripts that come before it.
+        let first = try await page.evaluate("document.querySelector('meta[http-equiv], script').tagName") as? String
+        XCTAssertEqual(first, "META")
     }
 
     func testPageCannotEmbedPagesOrSendAnything() async throws {
@@ -152,17 +157,15 @@ final class ScriptInjectionTests: XCTestCase {
     }
 
     /// The policy does not stop a frame that brings its own text along.
-    func testFrameInADiagramIsRefused() async throws {
+    func testFrameWithItsOwnTextIsRefused() async throws {
         let page = try await PageHost.recordingBlocked()
         let navigations = try NavigationRecorder(page)
-        page.update(markdown: """
-        ```mermaid
-        sequenceDiagram
-            participant A as Alice<iframe srcdoc="x"></iframe> $$x$$
-            A->>A: hello
-        ```
+        try await page.evaluate("""
+        { const f = document.createElement('iframe'); f.srcdoc = 'elsewhere'; document.getElementById('content').append(f); } 0
         """)
         try await navigations.assertRefused("about:srcdoc", on: page)
+        let shown = try await page.evaluate("document.querySelector('iframe').contentDocument?.body?.textContent ?? ''") as? String
+        XCTAssertEqual(shown, "")
     }
 
     func testDiagramsStillWork() async throws {

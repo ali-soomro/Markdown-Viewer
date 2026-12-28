@@ -1,3 +1,4 @@
+import CoreText
 import XCTest
 
 /// Images, and the styles that diagrams bring along, still work. ScriptInjectionTests checks where they may come from.
@@ -18,6 +19,24 @@ final class AllowedContentTests: XCTestCase {
         ```
         """)
         try await page.wait(until: "getComputedStyle(document.getElementById('content')).outlineWidth === '5px'")
+    }
+
+    func testFontInADiagramAppliesToItsLabels() async throws {
+        let fonts = CTFontManagerCopyAvailableFontURLs() as? [URL]
+        let font = try Data(contentsOf: XCTUnwrap(fonts?.first { $0.pathExtension == "ttf" }))
+        let page = PageHost(markdown: """
+        ```mermaid
+        ---
+        config:
+          themeCSS: '@font-face { font-family: Custom; src: url("data:font/ttf;base64,\(font.base64EncodedString())") } .node * { font-family: Custom !important }'
+        ---
+        graph TD
+            A[One] --> B[Two]
+        ```
+        """)
+        try await page.wait(until: "Array.from(document.fonts).some(f => f.family === 'Custom' && f.status === 'loaded')")
+        let used = try await page.evaluate("getComputedStyle(document.querySelector('#content .nodeLabel p')).fontFamily") as? String
+        XCTAssertEqual(used, "Custom")
     }
 
     private func image() throws -> Data {

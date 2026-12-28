@@ -43,7 +43,8 @@ private final class OpenLinkChooser: NSObject, WKUIDelegate {
         // AppKit calls this just before it shows a menu.
         webView.willOpenMenu(menu, with: click)
         menu.update()
-        if let item = menu.items.first(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }), item.isEnabled {
+        if let item = menu.items.first(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }),
+           item.isEnabled, !item.isHidden {
             _ = (item.target as? NSObject)?.perform(item.action, with: item)
         }
         answer(nil)

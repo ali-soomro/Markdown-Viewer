@@ -55,6 +55,8 @@ final class NavigationRecorder: NSObject, WKNavigationDelegate {
         }
         XCTAssertEqual(commits, 0, "Another page was shown", file: file, line: line)
         XCTAssertEqual(try page.webView.isLoading, false, file: file, line: line)
+        let text = try await page.evaluate("document.getElementById('content')?.textContent.trim()") as? String
+        XCTAssertEqual(text?.isEmpty, false, "The document is gone", file: file, line: line)
         decisions = []
     }
 }
