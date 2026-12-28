@@ -58,40 +58,51 @@ final class FileWatcherTests: XCTestCase {
         }
     }
 
-    /// How punctual the timer is depends on the computer, so this checks what it is told. Other tests show that it works.
+    /// How punctual a timer is depends on the computer, so this reads what it was told. Only its description has that, in
+    /// the units of the computer's clock, once the queue has started it. Other tests show that it works.
     func testChecksFourTimesASecond() throws {
+        let quarter = ticks(in: 0.25)
+        let before = mach_absolute_time()
         let watcher = FileWatcher()
-        var asked: (first: DispatchTime, interval: TimeInterval)?
-        watcher.steps.schedule = { timer, first, interval in
-            asked = (first, interval)
-            timer.schedule(deadline: first, repeating: interval)
-        }
-        let before = DispatchTime.now()
         watcher.start(url: file) { _ in }
-        let after = DispatchTime.now()
-        let timer = try XCTUnwrap(asked)
-        XCTAssertGreaterThanOrEqual(timer.first, before + 0.25)
-        XCTAssertLessThanOrEqual(timer.first, after + 0.25)
-        XCTAssertEqual(timer.interval, 0.25)
+        watcher.check()
+        let description = try XCTUnwrap((watcher.watch?.timer as? NSObject)?.debugDescription)
+        let now = mach_absolute_time()
+        func number(_ name: String) throws -> UInt64 {
+            let start = try XCTUnwrap(description.range(of: " \(name) = 0x", options: .backwards), description)
+            return try XCTUnwrap(UInt64(description[start.upperBound...].prefix(while: \.isHexDigit), radix: 16))
+        }
+        XCTAssertEqual(try number("interval"), quarter)
+        XCTAssertGreaterThanOrEqual(try number("deadline"), before + quarter)
+        XCTAssertLessThanOrEqual(try number("deadline"), now + quarter)
     }
 
-    /// Looking at a file on a network volume that does not answer can take for ever.
+    private func ticks(in seconds: Double) -> UInt64 {
+        var clock = mach_timebase_info()
+        mach_timebase_info(&clock)
+        return UInt64(seconds * 1e9) * UInt64(clock.denom) / UInt64(clock.numer)
+    }
+
+    /// Looking at a file on a network volume that does not answer can take for ever. Here it takes 40 seconds.
     func testAWatchThatIsStuckDoesNotStopTheNextOne() async throws {
         let watcher = FileWatcher()
         let isStuck = expectation(description: "The first watch looks at the file")
+        isStuck.assertForOverFulfill = false
         let answer = DispatchSemaphore(value: 0)
         defer { answer.signal() }
         watcher.steps.look = { _ in
             isStuck.fulfill()
-            answer.wait()
+            _ = answer.wait(timeout: .now() + 40)
             return nil
         }
         var seen: [String] = []
         watcher.start(url: file) { _ in XCTFail("This watch has ended") }
         await fulfillment(of: [isStuck], timeout: 20)
+        let start = ContinuousClock.now
         watcher.steps = FileWatcher.Steps()
         watcher.start(url: file) { seen.append($0) }
         try await wait { seen == ["one"] }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
     }
 
     func testOnlyTheReportIsOnTheMainThread() async throws {
@@ -252,9 +263,17 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(replacedAfter, [["one"], ["one", "two"]], "It reads the file that it has opened")
         let rewritten = try await seen(after: { try self.write("a longer text") }, beforeOpening: true, checks: 2)
         XCTAssertEqual(rewritten, [[], ["a longer text"]], "The same file, but another version of it")
+        let sameSize = {
+            try self.write("two")
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: self.file.path)
+        }
+        let changed = try await seen(after: sameSize, beforeOpening: true, checks: 2)
+        XCTAssertEqual(changed, [[], ["two"]], "Also if only its times tell")
         let empty = { try Data().write(to: self.file) }
         let emptiedAfter = try await seen(after: empty, beforeOpening: false, checks: 8)
         XCTAssertEqual(emptiedAfter, [[], []], "An empty file has to wait")
+        let shownEmpty = try await seen(after: empty, beforeOpening: false, checks: 9)
+        XCTAssertEqual(shownEmpty, [[], [""]])
     }
 
     func testAFileThatKeepsChangingIsShownAtEveryThirdCheck() async throws {

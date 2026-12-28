@@ -11,7 +11,6 @@ final class FileWatcher: ObservableObject {
         var look: (String) -> FileVersion? = { FileVersion(path: $0) }
         var open: (String) -> OpenFile? = { OpenFile(path: $0) }
         var decode: (Data) -> String = TextDecoder.decode
-        var schedule: (DispatchSourceTimer, DispatchTime, TimeInterval) -> Void = { $0.schedule(deadline: $1, repeating: $2) }
     }
 
     var steps = Steps()
@@ -40,7 +39,7 @@ final class Watch {
     private var onChange: ((String) -> Void)?
     /// Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
     private let queue = DispatchQueue(label: "FileWatcher")
-    private let timer: DispatchSourceTimer
+    let timer: DispatchSourceTimer
     // Only used on `queue`.
     private var rule = ReloadRule()
     private var isReporting = false
@@ -50,7 +49,7 @@ final class Watch {
         self.steps = steps
         self.onChange = onChange
         timer = DispatchSource.makeTimerSource(queue: queue)
-        steps.schedule(timer, .now() + interval, interval)
+        timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { [weak self] in self?.check() }
         timer.resume()
     }
