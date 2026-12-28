@@ -108,6 +108,16 @@ final class RecordingCoordinator: WebView.Coordinator {
         if let heldTemplate { super.loadTemplate(for: heldTemplate) }
     }
 
+    /// Set this to let WebKit wait for the answers to its questions until `releaseQuestions`.
+    var holdsQuestions = false
+    private(set) var heldQuestions: [() -> Void] = []
+
+    func releaseQuestions() {
+        holdsQuestions = false
+        for question in heldQuestions { question() }
+        heldQuestions = []
+    }
+
     override func loadTemplate(for folder: URL) {
         if holdsTemplate { return heldTemplate = folder }
         guard let competitor else { return super.loadTemplate(for: folder) }
@@ -124,6 +134,9 @@ final class RecordingCoordinator: WebView.Coordinator {
     }
 
     override func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if holdsQuestions {
+            return heldQuestions.append { self.webView(webView, decidePolicyFor: navigationAction, decisionHandler: decisionHandler) }
+        }
         super.webView(webView, decidePolicyFor: navigationAction) { policy in
             self.decisions.append((navigationAction.request.url, policy))
             if policy == .allow, self.policyForARepeat == nil {

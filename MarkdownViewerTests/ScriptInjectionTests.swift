@@ -187,12 +187,14 @@ final class ScriptInjectionTests: XCTestCase {
 
     /// WebKit would load a web address that is dropped on the page, maybe even before the template, and put text into fields.
     func testNothingCanBeDroppedOnThePage() async throws {
-        for isLoaded in [false, true] {
-            let coordinator = RecordingCoordinator()
-            coordinator.holdsTemplate = !isLoaded
+        for moment in ["before the template is loaded", "while WebKit asks about it", "after that"] {
+            let coordinator = RecordingCoordinator(), isLoaded = moment == "after that"
+            coordinator.holdsTemplate = moment == "before the template is loaded"
+            coordinator.holdsQuestions = moment == "while WebKit asks about it"
+            defer { coordinator.releaseQuestions() }
             let page = PageHost(WebView(markdown: "text", baseDirectory: nil, newCoordinator: { coordinator }))
             if !isLoaded {
-                for _ in 0..<1500 where coordinator.heldTemplate == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+                for _ in 0..<1500 where coordinator.heldTemplate == nil && coordinator.heldQuestions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
             } else {
                 try await page.wait(until: "document.querySelector('#content p')", timeout: 30)
                 try await page.settle()
@@ -216,10 +218,12 @@ final class ScriptInjectionTests: XCTestCase {
                 XCTAssertEqual(value, "")
             }
             XCTAssertEqual(coordinator.decisions.count, isLoaded ? 1 : 0)
+            XCTAssertEqual(coordinator.heldQuestions.count, moment == "while WebKit asks about it" ? 1 : 0)
             coordinator.releaseTemplate()
+            coordinator.releaseQuestions()
             try await page.wait(until: "document.querySelector('#content \(isLoaded ? "textarea" : "p")')", timeout: 30)
             try await page.settle()
-            XCTAssertEqual(coordinator.decisions.map(\.policy), [.allow])
+            XCTAssertEqual(coordinator.decisions.map(\.policy), [.allow], moment)
             XCTAssertEqual(coordinator.commits, 1, "Only the template")
         }
     }
