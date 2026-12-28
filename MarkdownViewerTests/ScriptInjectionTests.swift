@@ -166,12 +166,8 @@ final class ScriptInjectionTests: XCTestCase {
         try await navigations.assertRefused("about:srcdoc", on: page)
     }
 
-    func testDiagramsAndHighlightingStillWork() async throws {
+    func testDiagramsStillWork() async throws {
         let page = PageHost(markdown: """
-        ```swift
-        let x = 1
-        ```
-
         ```mermaid
         graph TD
             A[One] --> B[Two]
@@ -183,10 +179,20 @@ final class ScriptInjectionTests: XCTestCase {
         ```
         """)
         try await page.wait(until: "document.querySelectorAll('#content .mermaid svg').length === 2")
-        try await page.wait(until: "document.querySelector('#content code.hljs .hljs-keyword')")
         // The diagram's own <style> must still apply: its text is not left at the page's font size/black boxes.
         let fill = try await page.evaluate("getComputedStyle(document.querySelector('#content .mermaid .node rect')).fill") as? String
         XCTAssertNotEqual(fill, "rgb(0, 0, 0)")
+    }
+
+    func testCodeIsColoredInLightAndDarkMode() async throws {
+        let page = PageHost(markdown: "```swift\nlet x = 1\n```")
+        for (appearance, isDark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true)] {
+            try page.webView.appearance = NSAppearance(named: appearance)
+            try await page.wait(until: """
+            matchMedia('(prefers-color-scheme: dark)').matches === \(isDark) &&
+            (k => k && getComputedStyle(k).color !== getComputedStyle(k.closest('code')).color)(document.querySelector('#content .hljs-keyword'))
+            """)
+        }
     }
 
     /// Tries to leave a page for an empty one and for one on a server, and checks that neither replaces the document.
