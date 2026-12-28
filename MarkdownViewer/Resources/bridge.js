@@ -75,36 +75,18 @@
     return found;
   });
 
-  // Raw HTML stays off, so markdown-it shows comments as text. Hide them in the two usual places: on lines of their own,
-  // outside lists and quotes, and at the end of a heading, if nothing in them could belong to a link or code.
-  md.block.ruler.before('table', 'comment', hideCommentLines, { alt: ['paragraph', 'reference', 'blockquote'] });
-  md.core.ruler.before('inline', 'comment_after_heading', state => {
-    state.tokens.forEach((block, i) => {
-      if (block.type !== 'inline' || state.tokens[i - 1].type !== 'heading_open') return;
-      const start = block.content.indexOf('<!--');
-      const isAlone = start === 0 || /\s/.test(block.content[start - 1]);
-      if (isAlone && /^<!--(?:-?>|[^<>`\\[\]()\n]*-->)$/.test(block.content.slice(start))) block.content = block.content.slice(0, start).trimEnd();
+  // Raw HTML stays off, so markdown-it shows comments as text. Hide the usual one at the end of a heading, such as
+  // "<!-- omit in toc -->". It must be the first in the heading, and nothing in it may belong to a link or code.
+  md.core.ruler.before('inline', 'heading_comment', state => {
+    state.tokens.forEach((heading, i) => {
+      if (heading.type !== 'heading_open') return;
+      const text = state.tokens[i + 1];
+      const start = text.content.indexOf('<!--');
+      const isApart = start === 0 || ' \t'.includes(text.content[start - 1]);
+      if (start < 0 || !isApart || !/^<!--[^<>`\\[\]()\n]*-->$/.test(text.content.slice(start))) return;
+      text.content = text.content.slice(0, start).trimEnd();
     });
   });
-
-  function hideCommentLines(state, startLine, endLine, silent) {
-    const start = state.bMarks[startLine] + state.tShift[startLine];
-    if (state.level > 0 || state.sCount[startLine] > 3 || !state.src.startsWith('<!--', start)) return false;
-    // "<!-->" is a complete comment. Keeping the end that was found last keeps many unfinished comments fast.
-    const from = start + 2;
-    let end = state.commentEnd;
-    if (!end || from < end.from || from > end.at) {
-      const at = state.src.indexOf('-->', from);
-      const restOfLine = /[ \t]*(?:\n|$)/y;
-      restOfLine.lastIndex = at + 3;
-      end = state.commentEnd = { from, at: at < 0 ? Infinity : at, isLast: restOfLine.test(state.src) };
-    }
-    if (end.at === Infinity || !end.isLast) return false;
-    if (silent) return true;
-    state.line = startLine + 1;
-    while (state.eMarks[state.line - 1] < end.at) state.line++;
-    return true;
-  }
 
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
