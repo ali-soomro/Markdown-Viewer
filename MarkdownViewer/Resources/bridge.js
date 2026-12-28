@@ -91,12 +91,13 @@
     });
   });
 
-  // The app reads local images for the page, see LocalImages.swift.
+  // The app reads local images for the page, see LocalImages.swift. It gets the address as it is in the document, because
+  // styles in a diagram can read what is in the page, and should not learn where the document is.
   const imageElement = md.renderer.rules.image;
   md.renderer.rules.image = function (tokens, index) {
     const link = document.createElement('a');
-    link.href = tokens[index].attrGet('src');
-    if (link.protocol === 'file:') tokens[index].attrSet('src', link.href.replace('file:', 'local-image:'));
+    const address = link.href = tokens[index].attrGet('src');
+    if (link.protocol === 'file:') tokens[index].attrSet('src', 'local-image:///?' + encodeURIComponent(address));
     return imageElement.apply(this, arguments);
   };
 

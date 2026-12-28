@@ -24,10 +24,13 @@ final class LocalImageTests: XCTestCase {
             ("100%25.png", "docs/100%.png"), ("a%23b.png", "docs/a#b.png"), ("a%3Fb.png", "docs/a?b.png"),
             ("sch\u{F6}n.png", "docs/scho\u{308}n.png"), ("gru\u{308}n.png", "docs/gr\u{FC}n.png"),
             ("query.png?raw=true#x", "docs/query.png"), ("UPPER.PNG", "docs/UPPER.PNG"),
-            ("a%2Fb.png", "docs/a%2Fb.png"), ("a%00.png", "docs/a%00.png"),
+            ("a%2Fb.png", "docs/a%2Fb.png"), ("a%00.png", "docs/a%00.png"), ("50%.png", "docs/50%.png"), ("a&b=c+d.png", "docs/a&b=c+d.png"),
+            ("slash.png/", "docs/slash.png"), ("linked/../parent.png", "docs/parent.png"),
         ]
         for (index, file) in files.enumerated() { try write(png(width: index + 1), to: file.1) }
         try write(png(width: 93), to: "docs/a/b.png") // not the one meant by a%2Fb.png
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("docs/linked"), withDestinationURL: folder.appendingPathComponent("store"))
+        try write(png(width: 94), to: "parent.png") // not the one meant by linked/../parent.png
         try write(Data("<svg xmlns='http://www.w3.org/2000/svg' width='91' height='5'/>".utf8), to: "docs/drawing.svg")
         let figure = NSView(frame: NSRect(x: 0, y: 0, width: 92, height: 5))
         try write(figure.dataWithPDF(inside: figure.bounds), to: "docs/figure.pdf")
@@ -43,10 +46,20 @@ final class LocalImageTests: XCTestCase {
     }
 
     func testAddressOfAWebImageStaysAsItIs() async throws {
-        let page = PageHost(markdown: "![text](http://127.0.0.1/a.png \"title\")", baseDirectory: folder)
+        let page = PageHost(markdown: "![text](http://127.0.0.1/a.png?file: \"title\")", baseDirectory: folder)
         try await page.wait(until: """
-            document.querySelector('#content p')?.innerHTML === '<img src="http://127.0.0.1/a.png" alt="text" title="title">'
+            document.querySelector('#content p')?.innerHTML === '<img src="http://127.0.0.1/a.png?file:" alt="text" title="title">'
             """, timeout: 60)
+    }
+
+    /// A style in a diagram could find it there and tell a web server.
+    func testThePageDoesNotSayWhereTheDocumentIs() async throws {
+        let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c)", baseDirectory: folder)
+        try await page.wait(until: "document.querySelectorAll('#content img').length === 4", timeout: 60)
+        let html = try await page.evaluate("document.body.innerHTML") as? String
+        XCTAssertEqual(html?.contains(folder.lastPathComponent.replacingOccurrences(of: " ", with: "%20")), false, html ?? "nil")
+        let mark = try XCTUnwrap(try page.webView.url?.query)
+        XCTAssertEqual(html?.contains(mark), false, html ?? "nil")
     }
 
     func testOnlyRegularFilesWithTheNameOfAnImageOrPDFAreOpened() throws {
@@ -56,34 +69,49 @@ final class LocalImageTests: XCTestCase {
         try makeFolder("folder.png")
         try FileManager.default.createSymbolicLink(atPath: folder.path + "/device.png", withDestinationPath: "/dev/zero")
         XCTAssertEqual(mkfifo(folder.path + "/pipe.png", 0o600), 0)
-        let images = LocalImages(), openFile = images.openFile
+        let images = LocalImages(folder: folder), openFile = images.openFile
         var opened: [String] = []
         images.openFile = { opened.append($0); return openFile($0) }
         for name in ["a.txt", "secret", "secret%00.png", "folder.png", "device.png", "pipe.png", "missing.png"] {
             XCTAssertNil(images.open(try address(of: name)), name)
         }
         for host in ["server", ":80", "user@", "%FF"] {
-            XCTAssertNil(images.open(try url("local-image://\(host)\(folder.path(percentEncoded: true))a.png")), host)
+            XCTAssertNil(images.open(try address(of: "//\(host)\(folder.path(percentEncoded: true))a.png")), host)
         }
+        for other in ["http://127.0.0.1/a.png", "data:image/png,a.png", ""] { XCTAssertNil(images.open(try address(of: other)), other) }
+        XCTAssertNil(images.open(try XCTUnwrap(URL(string: "local-image:///a.png"))))
         XCTAssertEqual(opened, [])
         XCTAssertEqual(images.open(try address(of: "a.png"))?.type, .png)
         XCTAssertEqual(opened, [folder.path + "/a.png"])
     }
 
-    func testAFileThatIsReplacedByADeviceJustBeforeItIsOpenedIsRefused() throws {
+    func testAFileThatIsReplacedByAPipeJustBeforeItIsOpenedIsClosedAgain() throws {
         try write(png(width: 7), to: "a.png")
-        let images = LocalImages(), openFile = images.openFile
+        let pipe = folder.path + "/pipe", images = LocalImages(folder: folder), openFile = images.openFile
+        XCTAssertEqual(mkfifo(pipe, 0o600), 0)
         var descriptor: Int32 = -1
         images.openFile = { _ in
-            descriptor = openFile("/dev/zero")
+            descriptor = openFile(pipe)
             return descriptor
         }
         XCTAssertNil(images.open(try address(of: "a.png")))
         XCTAssertGreaterThanOrEqual(descriptor, 0)
+        XCTAssertEqual(Darwin.open(pipe, O_WRONLY | O_NONBLOCK), -1, "Something still has the pipe open for reading")
+        XCTAssertEqual(errno, ENXIO)
+    }
+
+    func testAFileReferenceCountsAsTheFileItStandsFor() throws {
+        try write(png(width: 7), to: "a.png")
+        try write(png(width: 7), to: "secret")
+        for (name, isImage) in [("a.png", true), ("secret", false)] {
+            let file = CFURLCreateFileReferenceURL(nil, folder.appendingPathComponent(name) as CFURL, nil)?.takeRetainedValue()
+            let reference = CFURLGetString(try XCTUnwrap(file)) as String
+            XCTAssertEqual(LocalImages(folder: folder).open(try address(of: reference)) != nil, isImage, name)
+        }
     }
 
     func testOpeningAPipeDoesNotWait() {
-        let pipe = folder.path + "/pipe.png", openFile = LocalImages().openFile
+        let pipe = folder.path + "/pipe.png", openFile = LocalImages(folder: folder).openFile
         XCTAssertEqual(mkfifo(pipe, 0o600), 0)
         let opened = expectation(description: "opened")
         DispatchQueue.global().async {
@@ -100,6 +128,7 @@ final class LocalImageTests: XCTestCase {
         XCTAssertEqual(answers.events, ["image/png", "1000000 bytes", "1000000 bytes", "500000 bytes", "end"])
         XCTAssertEqual(answers.data, data)
         XCTAssertEqual(answers.opened, ["away from the main thread"])
+        XCTAssertEqual(answers.read, Array(repeating: "away from the main thread", count: 4))
     }
 
     func testAMissingImageIsReported() async throws {
@@ -115,17 +144,49 @@ final class LocalImageTests: XCTestCase {
             let answers = try await request("large.png", stopAfter: count)
             XCTAssertEqual(answers.events, Array(all.prefix(count)))
             XCTAssertEqual(answers.opened, count == 0 ? [] : ["away from the main thread"])
+            XCTAssertEqual(answers.read.count, count, "At most one more part")
+        }
+        for opens in [true, false] {
+            let answers = try await request("large.png", stopWhileOpening: opens)
+            XCTAssertEqual(answers.events, [], "opens: \(opens)")
         }
     }
 
-    /// Asks for an image as WebKit does, and returns the answers when the app has let go of the request.
-    private func request(_ name: String, stopAfter count: Int? = nil) async throws -> Answers {
-        let images = LocalImages(), webView = WKWebView(), answers = Answers(), openFile = images.openFile
+    func testAFileThatDoesNotAnswerDoesNotHoldUpOthers() async throws {
+        try write(png(width: 7), to: "a.png")
+        try write(png(width: 7), to: "slow.png")
+        let images = LocalImages(folder: folder), openFile = images.openFile, webView = WKWebView(), slow = Answers(), other = Answers()
+        let answering = DispatchSemaphore(value: 0)
         images.openFile = {
-            answers.opened.append(Thread.isMainThread ? "on the main thread" : "away from the main thread")
+            if $0.hasSuffix("slow.png") { _ = answering.wait(timeout: .now() + 60) }
             return openFile($0)
         }
+        images.webView(webView, start: RecordingTask(try address(of: "slow.png"), slow))
+        images.webView(webView, start: RecordingTask(try address(of: "a.png"), other))
+        for _ in 0..<1000 where other.events.last != "end" { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(other.events.last, "end")
+        XCTAssertEqual(slow.events, [])
+        answering.signal()
+        for _ in 0..<1000 where !images.running.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(slow.events.last, "end")
+    }
+
+    /// Asks for an image as WebKit does, and returns the answers when the app has let go of the request.
+    private func request(_ name: String, stopAfter count: Int? = nil, stopWhileOpening opens: Bool? = nil) async throws -> Answers {
+        let images = LocalImages(folder: folder), webView = WKWebView(), answers = Answers()
+        let openFile = images.openFile, readPart = images.readPart
+        func thread() -> String { Thread.isMainThread ? "on the main thread" : "away from the main thread" }
         weak var pending: RecordingTask?
+        images.openFile = {
+            answers.opened.append(thread())
+            guard let opens else { return openFile($0) }
+            DispatchQueue.main.sync { if let pending { images.webView(webView, stop: pending) } }
+            return opens ? openFile($0) : -1
+        }
+        images.readPart = {
+            answers.read.append(thread())
+            return try readPart($0)
+        }
         do {
             let task = RecordingTask(try address(of: name), answers)
             pending = task
@@ -135,8 +196,7 @@ final class LocalImageTests: XCTestCase {
             images.webView(webView, start: task)
             if count == 0 { images.webView(webView, stop: task) }
         }
-        let deadline = ContinuousClock.now + .seconds(60)
-        while pending != nil, ContinuousClock.now < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        for _ in 0..<3000 where pending != nil { try await Task.sleep(nanoseconds: 20_000_000) }
         answers.onEvent = {}
         XCTAssertNil(pending, "The request is still being answered")
         XCTAssertTrue(images.running.isEmpty)
@@ -149,9 +209,9 @@ final class LocalImageTests: XCTestCase {
         try await page.wait(until: "\(shown) === '\(widths.map(String.init).joined(separator: ","))'", timeout: 60, line: line)
     }
 
-    private func address(of name: String) throws -> URL { try url("local-image://" + folder.path(percentEncoded: true) + name) }
-
-    private func url(_ address: String) throws -> URL { try XCTUnwrap(URL(string: address), address) }
+    private func address(of image: String) throws -> URL {
+        try XCTUnwrap(URL(string: "local-image:///?" + XCTUnwrap(image.addingPercentEncoding(withAllowedCharacters: .alphanumerics))))
+    }
 
     @discardableResult
     private func makeFolder(_ path: String) throws -> URL {
@@ -174,9 +234,10 @@ final class LocalImageTests: XCTestCase {
 }
 
 private final class Answers {
-    var events: [String] = [] { didSet { onEvent() } }
+    var events: [String] = [] { didSet { XCTAssertTrue(Thread.isMainThread, "WebKit stops requests there"); onEvent() } }
     var data = Data()
     var opened: [String] = []
+    var read: [String] = []
     var onEvent = {}
 }
 

@@ -1,13 +1,18 @@
 import UniformTypeIdentifiers
 import WebKit
 
-/// Reads local images for the page, because WebKit does not let the page read files. Their addresses are file
-/// addresses with another scheme, which the content security policy only allows for images.
+/// Reads local images for the page, because WebKit does not let the page read files. Their addresses have a scheme that
+/// the content security policy only allows for images, and after the "?" the address from the document.
 final class LocalImages: NSObject, WKURLSchemeHandler {
     static let scheme = "local-image"
+    private let folder: URL
     private(set) var running: Set<ObjectIdentifier> = []
     /// Does not wait, even for a pipe. Tests write down what is opened.
     var openFile: (String) -> Int32 = { Darwin.open($0, O_RDONLY | O_NONBLOCK) }
+    var readPart: (FileHandle) throws -> Data? = { try $0.read(upToCount: 1_000_000) }
+
+    /// Relative addresses start at the folder.
+    init(folder: URL) { self.folder = folder }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let address = task.request.url else { return }
@@ -25,7 +30,7 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
             guard let (file, type) = open(address) else { throw URLError(.cannotOpenFile) }
             let response = URLResponse(url: address, mimeType: type.preferredMIMEType, expectedContentLength: -1, textEncodingName: nil)
             guard ifRunning(task, { task.didReceive(response) }) else { return }
-            while let part = try file.read(upToCount: 1_000_000), !part.isEmpty {
+            while let part = try readPart(file), !part.isEmpty {
                 guard ifRunning(task, { task.didReceive(part) }) else { return }
             }
             ifRunning(task) { task.didFinish(); running.remove(ObjectIdentifier(task)) }
@@ -46,8 +51,8 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
 
     /// Opens only regular files whose name is that of an image or a PDF, which WebKit shows as an image too.
     func open(_ address: URL) -> (file: FileHandle, type: UTType)? {
-        guard address.absoluteString.hasPrefix("\(Self.scheme):///"),
-              let link = URL(string: "file" + address.absoluteString.dropFirst(Self.scheme.count)),
+        guard let text = address.query(percentEncoded: true)?.removingPercentEncoding,
+              let link = URL(string: text, relativeTo: folder)?.absoluteURL, link.absoluteString.hasPrefix("file:///"), // not on a server
               let type = UTType(filenameExtension: link.pathExtension), type.conforms(to: .image) || type == .pdf else { return nil }
         // Opening alone can already disturb a device or a pipe, so look first. Then look again, as it may have been replaced.
         var info = stat()

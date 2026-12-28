@@ -20,7 +20,8 @@ struct WebView: NSViewRepresentable, Equatable {
         let userContent = WKUserContentController()
         userContent.add(context.coordinator, name: "ready")
         config.userContentController = userContent
-        config.setURLSchemeHandler(LocalImages(), forURLScheme: LocalImages.scheme)
+        let folder = baseDirectory ?? Bundle.main.bundleURL
+        config.setURLSchemeHandler(LocalImages(folder: folder), forURLScheme: LocalImages.scheme)
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let webView = PageView(frame: .zero, configuration: config)
@@ -28,7 +29,7 @@ struct WebView: NSViewRepresentable, Equatable {
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
 
-        context.coordinator.loadTemplate(for: baseDirectory ?? Bundle.main.bundleURL)
+        context.coordinator.loadTemplate(for: folder)
         return webView
     }
 
