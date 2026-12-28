@@ -98,14 +98,18 @@ final class HeadingLinkTests: XCTestCase {
     func testReloadKeepsThePositionWithoutAJump() async throws {
         let page = try await openPage("[Go](#missing)\n\n\(filler)")
         // All text is new and twice as long after the reload, so the same relative position is further down.
-        try await page.evaluate("""
+        let atOnce = try await page.evaluate("""
             const bottom = () => document.documentElement.scrollHeight - innerHeight;
             scrollTo(0, bottom() / 2);
             render((__lastMarkdown + '\\n\\n' + __lastMarkdown).replaceAll('Some', 'Other'));
+            var isKept = () => Math.abs(scrollY - bottom() / 2) < 3;
+            var before = isKept();
             document.querySelector('a').click();
+            [before, isKept()]
             """)
+        XCTAssertEqual(atOnce as? [Bool], [true, true])
         try await waitForFrames(page)
-        let kept = try await page.evaluate("[stopped, Math.abs(scrollY - bottom() / 2) < 3]")
+        let kept = try await page.evaluate("[stopped, isKept()]")
         XCTAssertEqual(kept as? [Bool], [true, true])
     }
 

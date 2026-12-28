@@ -101,10 +101,11 @@ final class ReadingPositionTests: XCTestCase {
     /// Someone who writes at the end wants to see the new text.
     func testTheEndOfThePageStaysTheEnd() async throws {
         let page = try await openPage()
-        for new in [Self.above + Self.added, Self.added + Self.above, Self.text("Above", 1...40)] {
+        // Within a point of the end counts as the end.
+        for (new, distance) in [(Self.above + Self.added, 0), (Self.above + Self.added, 1), (Self.added + Self.above, 0), (Self.text("Above", 1...40), 0)] {
             let state = try await page.evaluate("""
                 render(\(quoted(Self.above)));
-                scrollTo(0, bottom());
+                scrollTo(0, bottom() - \(distance));
                 var before = scrollY;
                 render(\(quoted(new)));
                 [before, bottom() - scrollY]
@@ -119,10 +120,36 @@ final class ReadingPositionTests: XCTestCase {
 
     func testTheTopOfThePageStays() async throws {
         let page = try await openPage()
-        try await page.evaluate("render(\(quoted(Self.above))); scrollTo(0, 0); render(\(quoted(Self.added + Self.above)))")
+        let state = try await page.evaluate("""
+            render(\(quoted(Self.above)));
+            scrollTo(0, 0);
+            render(\(quoted(Self.added + Self.above)));
+            var atOnce = scrollY;
+            scrollTo(0, 100);
+            [atOnce, scrollY]
+            """) as? [Int]
+        XCTAssertEqual(state, [0, 100])
         try await waitForFrames(page)
         let position = try await page.evaluate("scrollY")
-        XCTAssertEqual(position as? Int, 0)
+        XCTAssertEqual(position as? Int, 100, "Scrolling right after the reload should not be undone")
+    }
+
+    /// The first save removes so much that the page is at its top. The second one comes while a diagram is drawn.
+    func testTheTopStaysTheTopAtTheNextSave() async throws {
+        let page = try await openPage()
+        let end = "Read this.\n\n" + Self.below + Self.diagram
+        try await openDrawn(page, Self.above + end, count: 1)
+        let position = try await page.evaluate("""
+            scrollTo(0, scrollY + place('Read this.') - 300);
+            render(\(quoted("Above 60.\n\n" + end)));
+            var first = scrollY;
+            render(\(quoted(Self.added + "Above 60.\n\n" + end)));
+            [first, scrollY]
+            """) as? [Int]
+        XCTAssertEqual(position, [0, 0])
+        try await waitUntilDrawn(page, count: 1)
+        let last = try await page.evaluate("scrollY")
+        XCTAssertEqual(last as? Int, 0)
     }
 
     /// Diagrams are drawn again after each reload, and until then their short source is shown.
