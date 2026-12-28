@@ -19,7 +19,7 @@
     }
   });
 
-  md.use(window.markdownitTaskLists, { enabled: true, label: true });
+  md.use(window.markdownitTaskLists, { enabled: false, label: true }); // read-only, like the viewer
   if (window.markdownItAnchor) md.use(window.markdownItAnchor.default || window.markdownItAnchor);
 
   function escapeHtml(s) {
@@ -51,7 +51,7 @@
         const { svg } = await window.mermaid.render(id, src);
         container.innerHTML = svg;
       } catch (e) {
-        container.innerHTML = '<pre style="color:#b00">Mermaid error: ' + escapeHtml(String(e && e.message || e)) + '</pre>';
+        container.innerHTML = '<pre class="mermaid-error">Mermaid error: ' + escapeHtml(String(e && e.message || e)) + '</pre>';
       }
       block.replaceWith(container);
     }
