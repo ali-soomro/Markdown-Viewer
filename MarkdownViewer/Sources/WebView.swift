@@ -15,7 +15,7 @@ struct WebView: NSViewRepresentable {
         config.userContentController = userContent
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let webView = PageView(frame: .zero, configuration: config)
+        let webView = WKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
@@ -86,6 +86,7 @@ struct WebView: NSViewRepresentable {
         weak var webView: WKWebView?
         var bridgeReady = false
         var pendingMarkdown: String?
+        var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
         private var templateLoadAllowed = false
@@ -113,7 +114,7 @@ struct WebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                NSWorkspace.shared.open(url)
+                openURL(url)
                 decisionHandler(.cancel)
                 return
             }
@@ -125,13 +126,5 @@ struct WebView: NSViewRepresentable {
             }
             decisionHandler(.cancel)
         }
-    }
-}
-
-private final class PageView: WKWebView {
-    /// "Open Link" would show the link's target in place of the document, which is refused, so do not offer it.
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        super.willOpenMenu(menu, with: event)
-        menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }
     }
 }
