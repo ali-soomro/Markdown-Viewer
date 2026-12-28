@@ -255,8 +255,9 @@
     const copy = block.cloneNode(true);
     for (const heading of [copy, ...copy.querySelectorAll('[id]')]) heading.removeAttribute('id');
     if (!block.matches('li')) return copy.outerHTML;
-    copy.querySelectorAll(':scope > :is(ul, ol)').forEach(list => list.replaceWith('\0')); // Markdown never has this character.
-    const text = copy.innerHTML.replaceAll('\0\n', '').replace(/\n$/, ''); // without the line breaks around the lists
+    copy.querySelectorAll(':scope > :is(ul, ol)').forEach(list => list.remove());
+    // The line breaks around blocks depend on the lists.
+    const text = copy.innerHTML.replace(/\n*(^|$|<\/?(p|pre|blockquote|hr|h[1-6]|table|div)\b[^>]*>)\n*/g, '$1');
     return [block.parentElement.tagName, !block.previousElementSibling, text].join();
   }
 

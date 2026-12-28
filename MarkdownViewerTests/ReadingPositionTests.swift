@@ -69,10 +69,15 @@ final class ReadingPositionTests: XCTestCase {
         func loose(_ list: String) -> String { // Each item has two paragraphs, and one of them maybe a list in between.
             Self.above + items("- Same\n\n  After\n", 29) + "- Same\n\n" + list + "  After\n\n" + items("- Same\n\n  After\n", 30) + Self.below
         }
+        func coded(_ list: String, _ block: String = "  ```\n  Code\n  ```") -> String {
+            Self.above + items("- Same\n" + block, 29) + "- Same\n" + list + block + "\n" + items("- Same\n" + block, 30) + "\n" + Self.below
+        }
         for (name, old, new, selector, index) in [
             ("added to a nested numbered list", nested[0], nested[0] + items("   1. Added", 25), "li li", 50),
             ("added to a nested bulleted list", nested[1], nested[1] + items("   - Added", 25), "li li", 50),
             ("first inner list", bullets + Self.below, Self.above + items("- Same", 50) + items("  - Added", 25) + items("- Same", 50) + "\n" + Self.below, "li", 49),
+            ("list before code", coded(""), coded("  - Added\n"), "li", 29),
+            ("list before a quote", coded("", "  > Quote"), coded("  - Added\n", "  > Quote"), "li", 29),
             ("text after the inner list", loose(""), loose("  - Added\n\n"), "li", 29),
             ("added above a table", table, Self.added + table, "tr", 50),
             ("added to a table", table, table + items("| Added |", 25), "tr", 50),
@@ -514,19 +519,22 @@ final class ReadingPositionTests: XCTestCase {
     /// Mermaid draws at the end of the page, and waits there for pictures in the diagram.
     func testThePageDoesNotGetLongerWhileMermaidDraws() async throws {
         let page = try await openPage()
-        let picture = "<img src='data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA='>"
         let heights = try await page.webView.callAsyncJavaScript("""
+            Object.defineProperty(HTMLImageElement.prototype, 'complete', { get: () => false });
             render(text);
             const height = document.documentElement.scrollHeight, heights = [];
             while (!document.querySelector('#content .mermaid')) {
-              const drawing = document.querySelector('body > div[id^="dmermaid-"] svg');
-              if (drawing) heights.push(document.documentElement.scrollHeight - height);
+              for (const picture of document.querySelectorAll('body > div[id^="dmermaid-"] img')) {
+                heights.push(document.documentElement.scrollHeight - height);
+                picture.dispatchEvent(new Event('load')); // Without an address it would never come.
+              }
               await new Promise(go => setTimeout(go));
             }
             return heights;
-            """, arguments: ["text": Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"\(picture)\"] -->")], contentWorld: .page) as? [Double] ?? []
-        XCTAssertFalse(heights.isEmpty, "This has to look while Mermaid draws")
+            """, arguments: ["text": Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"<img alt='Picture'>\"] -->")], contentWorld: .page) as? [Double] ?? []
+        XCTAssertFalse(heights.isEmpty, "Mermaid should wait for the picture")
         XCTAssertEqual(heights.filter { $0 != 0 }, [])
+        try await waitUntilDrawn(page, count: 1)
     }
 
     /// The first save removes so much that the page is at its top, although it is only one point higher than the window.
@@ -545,14 +553,36 @@ final class ReadingPositionTests: XCTestCase {
         XCTAssertEqual(state, [0, 1, 0])
     }
 
-    func testWithoutMermaidNothingIsWaitedFor() async throws {
+    func testTheTextStaysWithoutMermaidToo() async throws {
         let page = try await openPage()
-        let help = try await page.evaluate("""
+        let old = Self.above + "Read this.\n\n" + Self.below
+        let state = try await page.evaluate("""
             mermaid = undefined;
-            render(\(quoted(Self.above)));
-            document.documentElement.style.overflowAnchor
-            """) as? String
-        XCTAssertEqual(help, "")
+            render(\(quoted(old)));
+            scrollTo(0, scrollY + place('Read this.') - 5);
+            render(\(quoted(Self.added + old)));
+            [place('Read this.'), document.documentElement.style.overflowAnchor === '' ? 1 : 0]
+            """) as? [Double] ?? []
+        XCTAssertEqual(state.first ?? 99, 5, accuracy: 1.5)
+        XCTAssertEqual(state.last, 1, "WebKit may help again")
+    }
+
+    /// The reader looks for something else and comes back while a diagram is drawn.
+    func testAReaderWhoScrollsAwayAndBackKeepsTheText() async throws {
+        let page = try await openPage()
+        let old = Self.above + Self.diagram + "Read this.\n\n" + Self.below
+        try await openDrawn(page, old, count: 1)
+        try await holdDiagrams(page)
+        try await page.evaluate("scrollTo(0, scrollY + place('Read this.') - 5); render(\(quoted(old + Self.added))); var y = scrollY")
+        try await page.wait(until: "held.length === 1", timeout: 60)
+        for position in ["y - 400", "y"] {
+            try await page.evaluate("scrollTo(0, \(position))")
+            try await waitForFrames(page)
+        }
+        try await page.evaluate("held[0]()")
+        try await waitUntilDrawn(page, count: 1)
+        let top = try await page.evaluate("place('Read this.')") as? Double
+        XCTAssertEqual(top ?? 99, 5, accuracy: 1.5)
     }
 
     private func openDrawn(_ page: PageHost, _ markdown: String, count: Int) async throws {
