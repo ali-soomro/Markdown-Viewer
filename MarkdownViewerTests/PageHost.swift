@@ -58,8 +58,8 @@ final class PageHost {
     /// Polls until the JavaScript expression is true, or fails the test.
     func wait(until condition: String, timeout: TimeInterval = 5,
               file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while ContinuousClock.now < deadline {
             if (try? await evaluate("Boolean(\(condition))")) as? Bool == true { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }

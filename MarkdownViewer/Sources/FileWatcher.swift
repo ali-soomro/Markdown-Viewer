@@ -6,16 +6,16 @@ import Foundation
 /// It looks at the path four times a second instead of keeping the file open, so replacing the file, or a folder above
 /// it, needs no special care.
 final class FileWatcher: ObservableObject {
-    static let interval: TimeInterval = 0.25
-    /// Tests replace this to change the file at a certain moment.
+    /// Tests replace these to notice a check, or to change the file at a certain moment.
+    var look: (String) -> FileVersion? = { FileVersion(path: $0) }
     var openFile: (String) -> OpenFile? = { OpenFile(path: $0) }
     private(set) var watch: Watch?
 
     deinit { stop() }
 
-    func start(url: URL, interval: TimeInterval = FileWatcher.interval, onChange: @escaping (String) -> Void) {
+    func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping (String) -> Void) {
         stop()
-        watch = Watch(url: url, openFile: openFile, interval: interval, onChange: onChange)
+        watch = Watch(url: url, look: look, openFile: openFile, interval: interval, onChange: onChange)
     }
 
     func stop() {
@@ -30,6 +30,7 @@ final class FileWatcher: ObservableObject {
 /// One run of the watcher, from start to stop.
 final class Watch {
     private let url: URL
+    private let look: (String) -> FileVersion?
     private let openFile: (String) -> OpenFile?
     private var onChange: ((String) -> Void)?
     /// Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
@@ -39,8 +40,10 @@ final class Watch {
     private var rule = ReloadRule()
     private var isReporting = false
 
-    init(url: URL, openFile: @escaping (String) -> OpenFile?, interval: TimeInterval, onChange: @escaping (String) -> Void) {
+    init(url: URL, look: @escaping (String) -> FileVersion?, openFile: @escaping (String) -> OpenFile?,
+         interval: TimeInterval, onChange: @escaping (String) -> Void) {
         self.url = url
+        self.look = look
         self.openFile = openFile
         self.onChange = onChange
         timer = DispatchSource.makeTimerSource(queue: queue)
@@ -58,7 +61,7 @@ final class Watch {
 
     private func check() {
         guard !isReporting else { return }
-        let version = FileVersion(path: url.path)
+        let version = look(url.path)
         // If it is another file by now, or cannot be read, the next check decides again.
         guard rule.shouldReload(version), let file = openFile(url.path), file.version == version,
               let data = file.read() else { return }
