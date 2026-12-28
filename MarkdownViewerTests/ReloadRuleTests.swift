@@ -61,6 +61,7 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertEqual(reloads("aaaaaaaaabcadef", wholeSeconds: true), " !         !!  ", "The two changes before it still count")
         XCTAssertEqual(reloads("aaaaaaaaabcadef", wholeSeconds: true, newTextAt: 11), " !         !  !", "But not after a new text")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaa", failing: 11...12, wholeSeconds: true), " !         !!! ")
+        XCTAssertEqual(reloads("aa.........----------...", wholeSeconds: true), " !        !             ", "An empty file hides nothing")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaaaaaaaaaaa"), " !                      ")
     }
 
@@ -102,8 +103,10 @@ final class ReloadRuleTests: XCTestCase {
 
     func testATouchedFileIsReadOnceAndIsNoneOfTheThreeChanges() {
         XCTAssertEqual(reloads("aaAAAbcd"), " ! !   !")
+        XCTAssertEqual(reloads("aaAAbcd"), " ! !  !")
+        XCTAssertEqual(reloads("aabcAAdef"), " !  !   !", "Unless the file stays as it was read")
+        XCTAssertEqual(reloads("aabcAAd", failing: 4...4), " !  !! ", "Also if it could not be read at first")
         XCTAssertEqual(reloads("aabcAdeA"), " !  !!  ", "The checks before it still count")
-        XCTAssertEqual(reloads("aabcAAd", failing: 4...4), " !  !!!", "Also if it could not be read at first")
     }
 
     /// An upper-case letter is the same text after a touch. The checks at the positions in `failing` lead to a reload that cannot read the file.

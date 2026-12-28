@@ -374,6 +374,19 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(seen, ["é", "cafés"])
     }
 
+    /// It has only a byte order mark, so it shows nothing but is not empty.
+    func testAFileWithOnlyAMarkIsShownAtTheSecondCheck() async throws {
+        let watcher = FileWatcher()
+        var seen: [String] = []
+        watcher.start(url: file, shown: "one", interval: 3600) { seen.append($0) }
+        await check(watcher, times: 2)
+        try Data([0xEF, 0xBB, 0xBF]).write(to: file, options: .atomic)
+        await check(watcher, times: 1)
+        XCTAssertEqual(seen, [])
+        await check(watcher, times: 1)
+        XCTAssertEqual(seen, [""])
+    }
+
     func testANewWatchGivesAnEmptyFileTheFullTimeToo() async throws {
         try write("")
         let watcher = FileWatcher()

@@ -120,7 +120,7 @@ struct FileVersion: Equatable {
     init?(file info: stat) {
         guard info.st_mode & S_IFMT == S_IFREG else { return nil }
         size = Int(info.st_size)
-        canMissEdits = info.st_mtimespec.tv_nsec == 0
+        canMissEdits = info.st_mtimespec.tv_nsec == 0 && info.st_size > 0
         numbers = [Int(info.st_dev), Int(truncatingIfNeeded: info.st_ino), info.st_mtimespec.tv_sec,
                    info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
     }
@@ -143,6 +143,8 @@ struct FileVersion: Equatable {
 struct ReloadRule {
     private var reloaded: FileVersion?
     private var last: FileVersion?
+    /// The last two checks have found the same.
+    private var isSettled = false
     /// Checks that found text in a version that was not the last one read. Starts again when a new text was read, and when
     /// the file stays as it was read.
     private var changes = 0
@@ -153,7 +155,7 @@ struct ReloadRule {
 
     /// The version is nil if there is no file.
     mutating func shouldReload(_ version: FileVersion?) -> Bool {
-        let isSettled = version == last
+        isSettled = version == last
         last = version
         checks += 1
         // Saving often starts by emptying the file, so an empty one gets two seconds.
@@ -170,7 +172,7 @@ struct ReloadRule {
 
     /// The text can be new although the version is not, and the other way round.
     mutating func didReload(_ version: FileVersion?, isNew: Bool) {
-        if isNew { changes = 0 }
+        if isNew || isSettled { changes = 0 }
         reloaded = version
         checks = 0
     }
