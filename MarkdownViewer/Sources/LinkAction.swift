@@ -21,7 +21,8 @@ enum LinkAction: Equatable {
     private init(forFile link: URL) {
         let path = link.path
         // With a host after the slashes, the path is usually not one on this Mac.
-        guard link.absoluteString.hasPrefix("file:///"), FileManager.default.fileExists(atPath: path) else {
+        guard (link.host ?? "").isEmpty, link.port == nil, link.user == nil, path.hasPrefix("/"),
+              FileManager.default.fileExists(atPath: path) else {
             self = .refuse
             return
         }

@@ -61,6 +61,13 @@ final class LinkActionTests: XCTestCase {
         XCTAssertEqual(LinkAction(for: folder.appendingPathComponent("missing.md")), .refuse)
     }
 
+    func testAFileAddressCanBeWrittenInSeveralWays() throws {
+        let file = try makeFile("a.md")
+        for start in ["file://", "FILE://", "file:"] {
+            XCTAssertEqual(LinkAction(for: try XCTUnwrap(URL(string: start + file.path(percentEncoded: true)))), .openHere(file), start)
+        }
+    }
+
     func testFilesOnOtherHostsAreRefused() throws {
         let path = try makeFile("a.md").path(percentEncoded: true)
         for host in ["server", "127.0.0.1", ":80"] {
