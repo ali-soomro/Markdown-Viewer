@@ -24,6 +24,6 @@ struct ContentView: View {
 
     private func startWatching() {
         guard let url = fileURL else { return watcher.stop() }
-        watcher.start(url: url) { document.reload($0) }
+        watcher.start(url: url, shown: document.text) { document.reload($0) }
     }
 }

@@ -1,7 +1,6 @@
 import Foundation
 
-/// Reports the text of a file soon after it has changed, and sometimes when it has not. Use it on the main queue
-/// only.
+/// Reports the text of a file soon after it has changed. Use it on the main queue only.
 ///
 /// It looks at the path four times a second instead of keeping the file open, so replacing the file, or a folder above
 /// it, needs no special care.
@@ -18,9 +17,10 @@ final class FileWatcher: ObservableObject {
 
     deinit { stop() }
 
-    func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping (String) -> Void) {
+    /// The text that is `shown` already is not reported.
+    func start(url: URL, shown: String? = nil, interval: TimeInterval = 0.25, onChange: @escaping (String) -> Void) {
         stop()
-        watch = Watch(url: url, steps: steps, interval: interval, onChange: onChange)
+        watch = Watch(url: url, shown: shown, steps: steps, interval: interval, onChange: onChange)
     }
 
     func stop() {
@@ -42,10 +42,12 @@ final class Watch {
     private let timer: DispatchSourceTimer
     // Only used on `queue`.
     private var rule = ReloadRule()
+    private var shown: String?
     private var isReporting = false
 
-    init(url: URL, steps: FileWatcher.Steps, interval: TimeInterval, onChange: @escaping (String) -> Void) {
+    init(url: URL, shown: String?, steps: FileWatcher.Steps, interval: TimeInterval, onChange: @escaping (String) -> Void) {
         self.url = url
+        self.shown = shown
         self.steps = steps
         self.onChange = onChange
         timer = DispatchSource.makeTimerSource(queue: queue)
@@ -68,7 +70,9 @@ final class Watch {
         guard rule.shouldReload(version), let file = steps.open(url.path), file.version == version,
               let data = file.read() else { return }
         rule.didReload(version)
-        let text = steps.decode(data) // here, because it can take long
+        let text = steps.decode(data) // here, because it can take long, and so can the comparison
+        if let shown, text.hasSameScalars(as: shown) { return }
+        shown = text
         isReporting = true
         DispatchQueue.main.async { [self] in
             onChange?(text)

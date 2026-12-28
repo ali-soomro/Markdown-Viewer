@@ -71,17 +71,20 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertNotEqual(FileVersion(file: info), version)
     }
 
-    func testAnEditWithinTheSameSecondIsNew() {
+    func testEachPartOfBothTimesCounts() {
         var info = stat()
         info.st_mode = S_IFREG
         info.st_size = 1
-        info.st_mtimespec.tv_nsec = 1
-        info.st_ctimespec.tv_nsec = 1
-        var modified = info, changed = info
-        modified.st_mtimespec.tv_nsec = 2
-        changed.st_ctimespec.tv_nsec = 2
-        XCTAssertNotEqual(FileVersion(file: modified), FileVersion(file: info))
-        XCTAssertNotEqual(FileVersion(file: changed), FileVersion(file: info))
+        info.st_mtimespec = timespec(tv_sec: 1, tv_nsec: 1)
+        info.st_ctimespec = timespec(tv_sec: 1, tv_nsec: 1)
+        var others = [info, info, info, info]
+        others[0].st_mtimespec.tv_sec = 2
+        others[1].st_mtimespec.tv_nsec = 2
+        others[2].st_ctimespec.tv_sec = 2
+        others[3].st_ctimespec.tv_nsec = 2
+        for (index, other) in others.enumerated() {
+            XCTAssertNotEqual(FileVersion(file: other), FileVersion(file: info), "\(index)")
+        }
     }
 
     /// The checks at the positions in `failing` lead to a reload that cannot read the file.

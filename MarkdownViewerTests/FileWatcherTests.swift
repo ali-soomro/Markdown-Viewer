@@ -64,47 +64,85 @@ final class FileWatcherTests: XCTestCase {
             let watcher = FileWatcher()
             let isDone = expectation(description: "Five checks")
             var checks = 0 // only used by the checks
-            watcher.steps.look = { path in
+            var fifth: ContinuousClock.Instant?
+            watcher.steps.look = { _ in
                 checks += 1
-                if checks == 5 { isDone.fulfill() }
-                return FileVersion(path: path)
+                if checks == 5 {
+                    fifth = ContinuousClock.now
+                    isDone.fulfill()
+                }
+                return nil // Without a file there are no reports, which checks have to wait for.
             }
             let start = ContinuousClock.now
             watcher.start(url: file) { _ in }
             await fulfillment(of: [isDone], timeout: 60)
-            let time = ContinuousClock.now - start
             watcher.stop()
+            let time = try XCTUnwrap(fifth) - start
             XCTAssertGreaterThan(time, .milliseconds(900))
             if time < .milliseconds(1800) { return }
         }
         XCTFail("The checks never came in time")
     }
 
-    /// Reading a file on a network volume that does not answer can take for ever. Here it takes 40 seconds.
+    /// A network volume that does not answer can stop any of these steps for ever. Here it takes 40 seconds.
     func testAWatchThatIsStuckDoesNotStopTheNextOneAndReportsNothingLater() async throws {
-        let watcher = FileWatcher()
-        let isStuck = expectation(description: "The first watch reads the file")
-        let answer = DispatchSemaphore(value: 0)
-        defer { answer.signal() }
-        watcher.steps.decode = { _ in
-            isStuck.fulfill()
-            _ = answer.wait(timeout: .now() + 40)
-            return "late"
-        }
-        var seen: [String] = []
-        watcher.start(url: file) { seen.append($0) }
-        await fulfillment(of: [isStuck], timeout: 20)
-        let stuck = try XCTUnwrap(watcher.watch)
-        let start = ContinuousClock.now
-        watcher.steps = FileWatcher.Steps()
-        watcher.start(url: file) { seen.append($0) }
-        try await wait { seen == ["one"] }
-        XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
+        for step in ["look", "open", "read", "decode"] {
+            let watcher = FileWatcher()
+            let isStuck = expectation(description: "The first watch is stuck at: \(step)")
+            isStuck.assertForOverFulfill = false
+            let answer = DispatchSemaphore(value: 0)
+            defer { answer.signal() }
+            func wait(at name: String) {
+                guard name == step else { return }
+                isStuck.fulfill()
+                _ = answer.wait(timeout: .now() + 40)
+            }
+            watcher.steps.look = { path in
+                wait(at: "look")
+                return FileVersion(path: path)
+            }
+            watcher.steps.open = { path in
+                wait(at: "open")
+                var opened = OpenFile(path: path)
+                let read = opened?.read
+                opened?.read = {
+                    wait(at: "read")
+                    return read?()
+                }
+                return opened
+            }
+            watcher.steps.decode = { _ in
+                wait(at: "decode")
+                return "late"
+            }
+            var seen: [String] = []
+            watcher.start(url: file) { seen.append($0) }
+            await fulfillment(of: [isStuck], timeout: 20)
+            let stuck = try XCTUnwrap(watcher.watch)
+            let start = ContinuousClock.now
+            watcher.steps = FileWatcher.Steps()
+            watcher.start(url: file) { seen.append($0) }
+            try await self.wait { seen == ["one"] }
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
 
-        answer.signal()
-        stuck.checkNow() // waits until the first watch has read the file
-        await reportsAreDone()
-        XCTAssertEqual(seen, ["one"])
+            for _ in 1...3 { answer.signal() }
+            for _ in 1...2 { stuck.checkNow() } // Even if it goes on, nobody hears of it.
+            await reportsAreDone()
+            XCTAssertEqual(seen, ["one"], step)
+        }
+    }
+
+    func testTheShownTextIsNotReported() async throws {
+        let watcher = FileWatcher()
+        var seen: [String] = []
+        watcher.start(url: file, shown: "one", interval: 3600) { seen.append($0) }
+        await check(watcher, times: 2)
+        XCTAssertEqual(seen, [])
+        for text in ["another", "another", "one"] {
+            try write(text)
+            await check(watcher, times: 2)
+        }
+        XCTAssertEqual(seen, ["another", "one"])
     }
 
     func testOnlyTheReportIsOnTheMainThread() async throws {
