@@ -17,6 +17,8 @@
     /* The highlight themes make the code a box with padding and scrolling, but the <pre> already is one. */
     .markdown-body pre code.hljs { display: inline; padding: 0; }
     .mermaid { background: transparent; text-align: center; margin: 16px 0; }
+    /* The parser points at the mistake with a "---^" line, which counts a tab as one character. */
+    .markdown-body pre.mermaid-error { color: var(--fgColor-danger); text-align: left; tab-size: 1; }
   </style>
   <script src="markdown-it.min.js"></script>
   <script src="markdown-it-task-lists.min.js"></script>
