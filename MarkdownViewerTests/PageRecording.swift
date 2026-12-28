@@ -1,0 +1,63 @@
+import WebKit
+import XCTest
+
+extension PageHost {
+    /// Opens a page that records what its content security policy blocks, such as "img-src http://example.com/a.png".
+    static func recordingBlocked(markdown: String = "start", baseDirectory: URL? = nil) async throws -> PageHost {
+        let page = PageHost(markdown: markdown, baseDirectory: baseDirectory)
+        try await page.wait(until: "document.querySelector('#content p')")
+        try await page.settle()
+        try await page.evaluate("""
+        window.__blocked = [];
+        document.addEventListener('securitypolicyviolation', e => window.__blocked.push(e.effectiveDirective + ' ' + e.blockedURI)); 0
+        """)
+        return page
+    }
+
+    var blocked: [String] {
+        get async throws { try await evaluate("window.__blocked") as? [String] ?? [] }
+    }
+}
+
+/// Passes everything on to the page's real navigation delegate, and records what becomes of each navigation.
+@MainActor
+final class NavigationRecorder: NSObject, WKNavigationDelegate {
+    private let coordinator: WebView.Coordinator
+    private(set) var decisions: [(url: URL?, policy: WKNavigationActionPolicy)] = []
+    private(set) var commits = 0
+
+    init(_ page: PageHost) throws {
+        coordinator = try page.coordinator
+        super.init()
+        try page.webView.navigationDelegate = self
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        coordinator.webView(webView, decidePolicyFor: navigationAction) { policy in
+            self.decisions.append((navigationAction.request.url, policy))
+            decisionHandler(policy)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { commits += 1 }
+
+    nonisolated override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || WebView.Coordinator.instancesRespond(to: selector)
+    }
+
+    nonisolated override func forwardingTarget(for selector: Selector!) -> Any? { coordinator }
+
+    /// Waits for the page to try to go to the address, then checks that it was refused and the document is still there.
+    func assertRefused(_ url: String, on page: PageHost, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<250 where decisions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        // An allowed navigation shows its page only a while after the decision.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertFalse(decisions.isEmpty, "Nothing tried to navigate, so this proves nothing", file: file, line: line)
+        for decision in decisions {
+            XCTAssertEqual(decision.url?.absoluteString, url, file: file, line: line)
+            XCTAssertEqual(decision.policy, .cancel, file: file, line: line)
+        }
+        XCTAssertEqual(commits, 0, "Another page was shown", file: file, line: line)
+        XCTAssertEqual(try page.webView.isLoading, false, file: file, line: line)
+    }
+}

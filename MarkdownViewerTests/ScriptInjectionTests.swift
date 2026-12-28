@@ -1,69 +1,72 @@
+import WebKit
 import XCTest
 
-/// Text in a document must never run as script in the page.
+/// Text in a document must never run as script in the page, or replace the page.
 @MainActor
 final class ScriptInjectionTests: XCTestCase {
     func testDiagramLabelCannotRunScript() async throws {
-        let page = try await openRecordingPage()
+        let page = try await PageHost.recordingBlocked()
         page.update(markdown: """
         ```mermaid
         sequenceDiagram
-            participant A as Alice<img src="x" onerror="window.__ran=1"> $$x$$
+            participant A as Alice<img src="data:,broken" onerror="window.__ran=1"> $$x$$
             A->>A: hello
         ```
         """)
         try await page.wait(until: "document.querySelector('#content .mermaid svg')")
-        try await page.wait(until: "window.__blocked.length > 0 || window.__ran")
-        try await assertNothingRan(page)
+        try await assertScriptBlocked("script-src-attr inline", on: page)
     }
 
     func testInlineEventHandlerInThePageDoesNotRun() async throws {
-        let page = try await openRecordingPage()
+        let page = try await PageHost.recordingBlocked()
         try await page.evaluate("""
         { const c = document.getElementById('content');
           c.innerHTML = '<p onclick="window.__ran=1">x</p>';
           c.firstChild.dispatchEvent(new Event('click')); } 0
         """)
-        try await page.wait(until: "window.__blocked.length > 0 || window.__ran")
-        try await assertNothingRan(page)
+        try await assertScriptBlocked("script-src-attr inline", on: page)
     }
 
-    func testInlineScriptElementWithoutTheNonceDoesNotRun() async throws {
-        let page = try await openRecordingPage()
+    func testInlineScriptElementDoesNotRun() async throws {
+        let page = try await PageHost.recordingBlocked()
         try await page.evaluate("""
         { const s = document.createElement('script'); s.textContent = 'window.__ran=1'; document.body.append(s); } 0
         """)
-        try await page.wait(until: "window.__blocked.length > 0 || window.__ran")
-        try await assertNothingRan(page)
+        try await assertScriptBlocked("script-src-elem inline", on: page)
+    }
+
+    func testScriptFromElsewhereIsRefused() async throws {
+        let script = Data("window.__ran=1".utf8)
+        let server = try await LocalServer(["/x.js": ("text/javascript", script)])
+        defer { server.stop() }
+        for (source, reported) in [("http://\(server.host)/x.js", "http://\(server.host)/x.js"),
+                                   ("https://\(server.host)/x.js", "https://\(server.host)/x.js"),
+                                   ("data:text/javascript,window.__ran=1", "data")] {
+            let page = try await PageHost.recordingBlocked()
+            try await page.evaluate("{ const s = document.createElement('script'); s.src = '\(source)'; document.body.append(s); } 0")
+            try await assertScriptBlocked("script-src-elem \(reported)", on: page)
+        }
+        XCTAssertEqual(server.requests, [])
     }
 
     func testDiagramCannotRedirectThePage() async throws {
-        let page = try await openRecordingPage()
-        let refused = expectation(description: "redirect refused")
-        try page.coordinator.didRefuseNavigation = { url in
-            XCTAssertEqual(url.absoluteString, "about:blank")
-            refused.fulfill()
-        }
-        page.update(markdown: """
-        still here
+        try await forEachDestination { page, destination in
+            page.update(markdown: """
+            start
 
-        ```mermaid
-        sequenceDiagram
-            participant A as Alice<meta http-equiv="refresh" content="0,about:blank"> $$x$$
-            A->>A: hello
-        ```
-        """)
-        await fulfillment(of: [refused], timeout: 5)
-        try await page.wait(until: "document.getElementById('content')?.textContent.includes('still here')")
+            ```mermaid
+            sequenceDiagram
+                participant A as Alice<meta http-equiv="refresh" content="0,\(destination)"> $$x$$
+                A->>A: hello
+            ```
+            """)
+        }
     }
 
     func testPageScriptCannotNavigateAway() async throws {
-        let page = try await openRecordingPage()
-        let refused = expectation(description: "navigation refused")
-        try page.coordinator.didRefuseNavigation = { _ in refused.fulfill() }
-        try await page.evaluate("location.href = 'about:blank'; 0")
-        await fulfillment(of: [refused], timeout: 5)
-        try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
+        try await forEachDestination { page, destination in
+            try await page.evaluate("location.href = '\(destination)'; 0")
+        }
     }
 
     func testEachPageGetsItsOwnNonce() async throws {
@@ -99,22 +102,25 @@ final class ScriptInjectionTests: XCTestCase {
         XCTAssertNotEqual(fill, "rgb(0, 0, 0)")
     }
 
-    /// A page that records every script the content security policy blocks.
-    private func openRecordingPage() async throws -> PageHost {
-        let page = PageHost(markdown: "start")
-        try await page.wait(until: "document.querySelector('#content p')")
-        try await page.settle()
-        try await page.evaluate("""
-        window.__blocked = [];
-        document.addEventListener('securitypolicyviolation', e => window.__blocked.push(e.effectiveDirective)); 0
-        """)
-        return page
+    /// Tries to leave a page for an empty one and for one on a server, and checks that neither replaces the document.
+    private func forEachDestination(line: UInt = #line, _ leave: (PageHost, String) async throws -> Void) async throws {
+        let server = try await LocalServer(["/": ("text/html", Data("<p>elsewhere".utf8))])
+        defer { server.stop() }
+        for destination in ["about:blank", "http://\(server.host)/"] {
+            let page = try await PageHost.recordingBlocked()
+            let navigations = try NavigationRecorder(page)
+            try await page.evaluate("window.__same = true; 0")
+            try await leave(page, destination)
+            try await navigations.assertRefused(destination, on: page, line: line)
+            try await page.wait(until: "window.__same && document.getElementById('content').textContent.includes('start')", line: line)
+        }
+        XCTAssertEqual(server.requests, [], line: line)
     }
 
-    private func assertNothingRan(_ page: PageHost, line: UInt = #line) async throws {
-        let ran = try await page.evaluate("typeof window.__ran !== 'undefined'") as? Bool
-        let blocked = try await page.evaluate("window.__blocked.some(d => d.startsWith('script-src'))") as? Bool
+    /// Waits until exactly this was blocked, or the script ran.
+    private func assertScriptBlocked(_ expected: String, on page: PageHost, line: UInt = #line) async throws {
+        try await page.wait(until: "window.__blocked.includes('\(expected)') || window.__ran", line: line)
+        let ran = try await page.evaluate("Boolean(window.__ran)") as? Bool
         XCTAssertEqual(ran, false, "Script from the document ran in the page", line: line)
-        XCTAssertEqual(blocked, true, "The script was never attempted, so this proves nothing", line: line)
     }
 }

@@ -77,8 +77,6 @@ struct WebView: NSViewRepresentable {
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
         private var templateLoadAllowed = false
-        /// Called for navigations that were refused and are not clicked links.
-        var didRefuseNavigation: ((URL) -> Void)?
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard navigation === templateNavigation else { return }
@@ -113,7 +111,6 @@ struct WebView: NSViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            if let url = navigationAction.request.url { didRefuseNavigation?(url) }
             decisionHandler(.cancel)
         }
     }
