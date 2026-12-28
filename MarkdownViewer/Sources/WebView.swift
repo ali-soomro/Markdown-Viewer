@@ -7,6 +7,7 @@ struct WebView: NSViewRepresentable, Equatable {
     let baseDirectory: URL?
     /// Tests use one that takes notes from the first moment on.
     var newCoordinator: () -> Coordinator = { Coordinator() }
+    var processEnded: () -> Void = {}
 
     /// SwiftUI skips an update that compares equal, and strings do even if they spell é differently.
     static func == (old: WebView, new: WebView) -> Bool {
@@ -27,6 +28,7 @@ struct WebView: NSViewRepresentable, Equatable {
         let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
+        context.coordinator.processEnded = processEnded
         context.coordinator.webView = webView
 
         context.coordinator.loadTemplate(for: folder)
@@ -95,6 +97,7 @@ struct WebView: NSViewRepresentable, Equatable {
         var bridgeReady = false
         var pendingMarkdown: String?
         var workspace = NSWorkspace.shared
+        var processEnded: () -> Void = {}
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
         /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
@@ -112,6 +115,8 @@ struct WebView: NSViewRepresentable, Equatable {
             bridgeReady = true
             flush()
         }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { processEnded() }
 
         func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "ready" {
@@ -157,6 +162,15 @@ struct WebView: NSViewRepresentable, Equatable {
 }
 
 private final class PageView: WKWebView {
+    /// If this takes the place of a web view that had the keyboard, nothing has it once that one is gone.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window, window.firstResponder === window else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+
     // WebKit would load a web address that is dropped here, maybe even before the template, and put text into fields.
     override func draggingEntered(_ drag: NSDraggingInfo) -> NSDragOperation { [] }
     override func draggingExited(_ drag: NSDraggingInfo?) {}

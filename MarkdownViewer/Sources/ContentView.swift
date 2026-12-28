@@ -5,6 +5,14 @@ struct ContentView: View {
     let fileURL: URL?
 
     @StateObject private var watcher: FileWatcher
+    @State private var processEnds = ProcessEnds()
+
+    /// Another one means a new web view: when the document moves to another folder, where its links and images start, and
+    /// when WebKit's process for the page has ended, which leaves the web view empty.
+    private struct PageID: Hashable {
+        let folder: URL?
+        let number: Int
+    }
 
     init(document: MarkdownDocument, fileURL: URL?, watcher: @autoclosure @escaping () -> FileWatcher = FileWatcher()) {
         self.document = document
@@ -13,7 +21,11 @@ struct ContentView: View {
     }
 
     var body: some View {
-        WebView(markdown: document.text, baseDirectory: fileURL?.deletingLastPathComponent())
+        let folder = fileURL?.deletingLastPathComponent()
+        WebView(markdown: document.text, baseDirectory: folder, processEnded: { processEnds.add(at: .now) })
+            .id(PageID(folder: folder, number: processEnds.pages))
+            // Strings are equal even if they spell é differently.
+            .onChange(of: Array(document.text.utf8)) { processEnds.startAgain() }
             .frame(minWidth: 480, minHeight: 320)
             .navigationTitle(fileURL?.lastPathComponent ?? "Markdown")
             .onAppear { startWatching() }
@@ -25,5 +37,24 @@ struct ContentView: View {
     private func startWatching() {
         guard let url = fileURL else { return watcher.stop() }
         watcher.start(url: url, shown: document.text) { [document] in document.text = $0 }
+    }
+}
+
+/// Counts how often the process has ended lately, because the document itself may be the cause.
+struct ProcessEnds {
+    private var recent: [ContinuousClock.Instant] = []
+    private var hasGivenUp: Bool { recent.count > 3 }
+    /// How many new pages were needed.
+    private(set) var pages = 0
+
+    mutating func add(at time: ContinuousClock.Instant) {
+        recent = recent.filter { time - $0 < .seconds(60) } + [time]
+        if !hasGivenUp { pages += 1 }
+    }
+
+    /// An edit may have removed the cause.
+    mutating func startAgain() {
+        if hasGivenUp { pages += 1 }
+        recent = []
     }
 }
