@@ -54,27 +54,16 @@ final class FileWatcherTests: XCTestCase {
         }
     }
 
-    /// No check is ever early, so the ninth cannot come before two and a quarter seconds. A busy computer can make some
-    /// checks late, so for the other limit the quickest eight in a row count.
-    func testChecksFourTimesASecond() async throws {
-        XCTAssertEqual(FileWatcher.interval, 0.25)
+    /// Other tests show that the timer works. How punctual it is depends on the computer.
+    func testAsksForFourChecksASecond() {
         let watcher = FileWatcher()
-        let isDone = expectation(description: "Eight checks in a row take no more than two seconds and a bit")
-        var times: [ContinuousClock.Instant] = [] // only used by the checks
-        var ninth: ContinuousClock.Instant?
-        watcher.steps.look = { path in
-            guard ninth == nil else { return FileVersion(path: path) }
-            times.append(ContinuousClock.now)
-            if times.count > 8, times[times.count - 1] - times[times.count - 9] < .milliseconds(2100) {
-                ninth = times[8]
-                isDone.fulfill()
-            }
-            return FileVersion(path: path)
+        var asked: [TimeInterval] = []
+        watcher.steps.schedule = { timer, first, interval in
+            asked += [first, interval]
+            timer.schedule(deadline: .distantFuture)
         }
-        let start = ContinuousClock.now
         watcher.start(url: file) { _ in }
-        await fulfillment(of: [isDone], timeout: 60)
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(ninth) - start, .milliseconds(2250))
+        XCTAssertEqual(asked, [0.25, 0.25])
     }
 
     func testOnlyTheReportIsOnTheMainThread() async throws {
@@ -233,6 +222,8 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(replacedBefore, [[], ["two"]])
         let replacedAfter = try await seen(after: replace, beforeOpening: false, checks: 2)
         XCTAssertEqual(replacedAfter, [["one"], ["one", "two"]], "It reads the file that it has opened")
+        let rewritten = try await seen(after: { try self.write("a longer text") }, beforeOpening: true, checks: 2)
+        XCTAssertEqual(rewritten, [[], ["a longer text"]], "The same file, but another version of it")
         let empty = { try Data().write(to: self.file) }
         let emptiedAfter = try await seen(after: empty, beforeOpening: false, checks: 8)
         XCTAssertEqual(emptiedAfter, [[], []], "An empty file has to wait")

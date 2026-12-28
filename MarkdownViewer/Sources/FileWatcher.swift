@@ -11,15 +11,17 @@ final class FileWatcher: ObservableObject {
         var look: (String) -> FileVersion? = { FileVersion(path: $0) }
         var open: (String) -> OpenFile? = { OpenFile(path: $0) }
         var decode: (Data) -> String = TextDecoder.decode
+        var schedule: (DispatchSourceTimer, _ first: TimeInterval, _ interval: TimeInterval) -> Void = { timer, first, interval in
+            timer.schedule(deadline: .now() + first, repeating: interval)
+        }
     }
 
-    static let interval: TimeInterval = 0.25
     var steps = Steps()
     private(set) var watch: Watch?
 
     deinit { stop() }
 
-    func start(url: URL, interval: TimeInterval = FileWatcher.interval, onChange: @escaping (String) -> Void) {
+    func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping (String) -> Void) {
         stop()
         watch = Watch(url: url, steps: steps, interval: interval, onChange: onChange)
     }
@@ -50,7 +52,7 @@ final class Watch {
         self.steps = steps
         self.onChange = onChange
         timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + interval, repeating: interval)
+        steps.schedule(timer, interval, interval)
         timer.setEventHandler { [weak self] in self?.check() }
         timer.resume()
     }
@@ -140,7 +142,7 @@ struct ReloadRule {
     private var last: FileVersion?
     // Since the last reload.
     private var checksWithNews = 0
-    private var checksWithoutNews = 0
+    private var checks = 0
     /// In a row.
     private var emptyChecks = 0
 
@@ -148,13 +150,11 @@ struct ReloadRule {
     mutating func shouldReload(_ version: FileVersion?) -> Bool {
         let isSettled = version == last
         last = version
+        checks += 1
         // Saving often starts by emptying the file, so an empty one gets two seconds.
         emptyChecks = version?.isEmpty == true ? emptyChecks + 1 : 0
         guard let version else { return false }
-        if version == reloaded {
-            checksWithoutNews += 1
-            return version.canMissEdits && checksWithoutNews >= 10
-        }
+        if version == reloaded { return version.canMissEdits && checks >= 10 }
         if version.isEmpty { return emptyChecks > 8 }
         checksWithNews += 1
         return isSettled || checksWithNews > 2
@@ -163,7 +163,7 @@ struct ReloadRule {
     mutating func didReload(_ version: FileVersion?) {
         reloaded = version
         checksWithNews = 0
-        checksWithoutNews = 0
+        checks = 0
         emptyChecks = 0
     }
 }

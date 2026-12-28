@@ -42,6 +42,7 @@ final class ReloadRuleTests: XCTestCase {
 
     func testAFileWithTimesInWholeSecondsIsReloadedAgainEveryTenChecks() {
         XCTAssertEqual(reloads("aaaaaaaaaaa-aaaaaaaaaaaa", wholeSeconds: true), " !          !         ! ")
+        XCTAssertEqual(reloads("aaaa-aaaaaaa", wholeSeconds: true), " !         !", "All checks count")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaa", failing: 11...12, wholeSeconds: true), " !         !!! ")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaaaaaaaaaaa"), " !                      ")
     }
@@ -50,9 +51,11 @@ final class ReloadRuleTests: XCTestCase {
         var info = stat()
         info.st_mode = S_IFREG
         info.st_size = 1
-        let version = FileVersion(file: info)
-        info.st_ino = 1
-        XCTAssertNotEqual(FileVersion(file: info), version)
+        var file = info, volume = info
+        file.st_ino = 1
+        volume.st_dev = 1
+        XCTAssertNotEqual(FileVersion(file: file), FileVersion(file: info))
+        XCTAssertNotEqual(FileVersion(file: volume), FileVersion(file: info))
     }
 
     func testAShorterFileWithTheSameTimesIsNew() {
