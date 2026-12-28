@@ -49,6 +49,65 @@
     mermaidInitialized = true;
   }
 
+  // Two kinds of diagram send Mermaid into an endless loop, which freezes the page for good and which no timeout can
+  // interrupt. So change Mermaid's own data objects, which all diagrams of a type share, to refuse these diagrams.
+  async function refuseEndlessDiagrams() {
+    refuseEndlessGantt((await window.mermaid.mermaidAPI.getDiagramFromText('gantt')).db);
+    refuseEndlessChart((await window.mermaid.mermaidAPI.getDiagramFromText('xychart-beta')).db);
+  }
+
+  // A task gets a day longer for every excluded day in it, which never ends if no working day follows. Mermaid looks
+  // up each day in the list of included days, and if it is not there, up to three times in the list of excluded days:
+  // as a weekend, as a weekday and as a date. Both lists are new for each chart, so they can count the excluded days.
+  const MOST_EXCLUDED_DAYS = 40000; // in a row, over 100 years
+  function refuseEndlessGantt(gantt) {
+    const { getTasks, getIncludes, getExcludes } = gantt;
+    gantt.getTasks = () => {
+      const includes = getIncludes(), excludes = getExcludes();
+      let excludedDays = 0, lookups = 0;
+      includes.includes = function (day) {
+        const isIncluded = Array.prototype.includes.call(this, day);
+        // The days before this one were all excluded. This one is counted too, until a lookup shows that it is not.
+        if (excludedDays > MOST_EXCLUDED_DAYS) throw new Error('The days this chart excludes leave no working day for a task.');
+        excludedDays = isIncluded ? 0 : excludedDays + 1;
+        lookups = 0;
+        return isIncluded;
+      };
+      excludes.includes = function (day) {
+        const isExcluded = Array.prototype.includes.call(this, day);
+        if (++lookups === 3 && !isExcluded) excludedDays = 0;
+        return isExcluded;
+      };
+      try {
+        return getTasks();
+      } finally { // Mermaid uses the lists again to draw the excluded days, which always ends.
+        delete includes.includes;
+        delete excludes.includes;
+      }
+    };
+  }
+
+  // Mermaid spreads the values of a plot evenly over a numeric x-axis, which never ends if a step is too small to
+  // change the position. So go through the same steps first. Without an x-axis, the first plot sets the range.
+  function refuseEndlessChart(chart) {
+    const { clear, setXAxisRangeData, setXAxisBand, setLineData, setBarData } = chart;
+    let range = null; // empty for an x-axis with categories
+    const checked = setData => (title, values) => {
+      const [min, max] = range ??= [1, values.length];
+      const step = (max - min) / (values.length - 1);
+      for (let x = min; x <= max; x += step) {
+        if (x + step === x) throw new Error('The values of this chart cannot be spread over the range of its x-axis.');
+      }
+      setData(title, values);
+    };
+    chart.clear = () => { range = null; clear(); };
+    chart.setXAxisRangeData = (min, max) => { range = [min, max]; setXAxisRangeData(min, max); };
+    chart.setXAxisBand = categories => { range = []; setXAxisBand(categories); };
+    chart.setLineData = checked(setLineData);
+    chart.setBarData = checked(setBarData);
+  }
+
+  let endlessDiagramsRefused = null;
   async function renderMermaid(root) {
     if (!window.mermaid) return;
     if (!mermaidInitialized) ensureMermaid();
@@ -60,6 +119,7 @@
       const container = document.createElement('div');
       container.className = 'mermaid';
       try {
+        await (endlessDiagramsRefused ??= refuseEndlessDiagrams());
         const { svg } = await window.mermaid.render(id, src);
         container.innerHTML = svg;
       } catch (e) {
