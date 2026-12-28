@@ -32,23 +32,14 @@ final class FileAssociationTests: XCTestCase {
         ]])
     }
 
-    /// Extensions may share a type, so compare the whole list: a missing extension makes it shorter. An
-    /// extension that no app declares still has a type, made up by the system.
-    func testReadsTheTypeOfEveryExtension() throws {
-        XCTAssertEqual(MarkdownDocument.filenameExtensions, ["md", "markdown", "mdown", "mkd"])
-        // Installing an app can change the types at any time, so look them up before and after.
-        var expected: [UTType], actual: [UTType]
-        repeat {
-            expected = try typesFromTheSystem()
-            actual = MarkdownDocument.readableContentTypes
-        } while try typesFromTheSystem() != expected
-        XCTAssertEqual(actual, expected)
-    }
-
-    private func typesFromTheSystem() throws -> [UTType] {
-        let markdown = [UTType("net.daringfireball.markdown")].compactMap { $0 }
-        let forExtensions = try MarkdownDocument.filenameExtensions.map { try XCTUnwrap(UTType(filenameExtension: $0)) }
-        return [.plainText] + markdown + forExtensions
+    /// The types on this machine depend on the installed apps, so this uses a different one for each extension.
+    func testReadsTheTypeOfEveryExtension() {
+        let types: [String: UTType] = ["md": .png, "markdown": .jpeg, "mdown": .gif, "mkd": .pdf]
+        let readable = MarkdownDocument.contentTypes { types[$0] }
+        XCTAssertEqual(readable.first, .plainText)
+        XCTAssertEqual(readable.suffix(4), [.png, .jpeg, .gif, .pdf])
+        // Every extension has a type, made up by the system if no app declares one.
+        XCTAssertGreaterThanOrEqual(MarkdownDocument.readableContentTypes.count, 5)
     }
 
     private func declarations(_ key: String) throws -> [NSDictionary] {

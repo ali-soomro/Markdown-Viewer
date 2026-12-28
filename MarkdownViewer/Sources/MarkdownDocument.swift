@@ -6,10 +6,12 @@ final class MarkdownDocument: ReferenceFileDocument {
 
     static let filenameExtensions = ["md", "markdown", "mdown", "mkd"]
 
+    static var readableContentTypes: [UTType] { contentTypes { UTType(filenameExtension: $0) } }
+
     /// Looking up an extension finds the type of the files the system would hand over: the one in Info.plist,
     /// or another app's type if the system prefers that.
-    static var readableContentTypes: [UTType] {
-        let markdown = [UTType("net.daringfireball.markdown")] + filenameExtensions.map { UTType(filenameExtension: $0) }
+    static func contentTypes(typeForExtension: (String) -> UTType?) -> [UTType] {
+        let markdown = [UTType("net.daringfireball.markdown")] + filenameExtensions.map(typeForExtension)
         return [.plainText] + markdown.compactMap { $0 }
     }
 
