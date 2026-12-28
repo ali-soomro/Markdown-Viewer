@@ -285,6 +285,7 @@
         const language = md.utils.unescapeAll(token.info).trim().split(/\s/)[0];
         text += JSON.stringify([language === 'mermaid' || hljs.getLanguage(language) ? language : '', token.content]);
       }
+      else if (token.type === 'html_block') continue; // only a line break after a footnote, see above
       else if (token.type === 'heading_open') text += '<' + token.tag + '>';
       else text += md.renderer.render([token], md.options, {});
     }

@@ -76,11 +76,15 @@ final class ReadingPositionTests: XCTestCase {
         func noted(_ note: String) -> String { // Nothing else fits into the window.
             Self.above + items("- Same", 29) + "- ```\(note)\n" + items("  code()", 100) + "  ```\n\n" + Self.text(note, 1...60)
         }
+        func footnoted(_ note: String) -> String { // The text after the list is another one, so only the item is the same.
+            Self.above + items("- Same", 29) + "- \(note)\n  " + String(repeating: "Long text. ", count: 700) + "\n\n" + Self.text(note.count == 7 ? "One" : "Two", 1...60)
+        }
         for (name, old, new, selector, index) in [
             ("added to a nested numbered list", nested[0], nested[0] + items("   1. Added", 25), "li li", 50),
             ("added to a nested bulleted list", nested[1], nested[1] + items("   - Added", 25), "li li", 50),
             ("first inner list", bullets + Self.below, Self.above + items("- Same", 50) + items("  - Added", 25) + items("- Same", 50) + "\n" + Self.below, "li", 49),
             ("notes for a program after the language of code", noted("js title=old"), Self.added + noted("js title=new"), "li", 29),
+            ("a footnote that is written in another way", footnoted("[^1]: A"), Self.added + footnoted("[^1]\\: A"), "li", 29),
             ("another unknown language of code", noted("one"), Self.added + noted("two"), "li", 29),
             ("list between two lines", lined(""), lined("  - # Added\n"), "li", 29),
             ("list before code", coded(""), coded("  - Added\n"), "li", 29),
@@ -163,6 +167,13 @@ final class ReadingPositionTests: XCTestCase {
                                          to: Self.added + Self.above + read + Self.below + new + Self.added, reading: "Read this.", at: 40)
             XCTAssertLessThan(moved, 1.5, old)
         }
+    }
+
+    func testALabelMayHaveTheClassOfThePlaceForDrawing() async throws {
+        let page = try await openPage()
+        try await openDrawn(page, "```mermaid\nflowchart TD\n  A[\"<div class='diagram-drawing'>Label</div>\"]\n```\n", count: 1)
+        let height = try await page.evaluate("document.querySelector('#content .mermaid .diagram-drawing').getBoundingClientRect().height") as? Double
+        XCTAssertGreaterThan(height ?? 0, 10)
     }
 
     /// Otherwise the text would not fit into its box.
@@ -585,14 +596,19 @@ final class ReadingPositionTests: XCTestCase {
     /// The links in it cannot be seen, so the tab key should not lead to them.
     func testThePageDoesNotGetLongerWhileMermaidDraws() async throws {
         let page = try await openPage()
-        let markdown = Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"<img alt='Picture'>\"] -->")
-        for width in [900, 700, 1400] {
+        let diagram = Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"<img alt='Picture'>\"] -->")
+        let positioned = diagram.replacingOccurrences(of: "flowchart", with: "---\nconfig:\n  themeCSS: \"& { position: absolute; top: 10000px; height: 300px }\"\n---\nflowchart")
+        for (width, markdown) in [(900, Self.above + diagram), (700, Self.above + diagram), (1400, Self.above + diagram), (900, Self.above + positioned)] {
             try page.webView.window?.setContentSize(NSSize(width: width, height: 700))
             try await waitForFrames(page)
             let seen = try await page.webView.callAsyncJavaScript("""
                 Object.defineProperty(HTMLImageElement.prototype, 'complete', { get: () => false, configurable: true });
+                const { mermaid } = window;
+                window.mermaid = undefined;
                 render(text);
                 const content = document.getElementById('content'), height = document.documentElement.scrollHeight, seen = [];
+                window.mermaid = mermaid;
+                render(text);
                 const end = performance.now() + 60000;
                 while (!document.querySelector('#content .mermaid') && performance.now() < end) {
                   const drawing = document.querySelector('body > .diagram-drawing');
