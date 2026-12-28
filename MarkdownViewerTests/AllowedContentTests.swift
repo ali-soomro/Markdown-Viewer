@@ -13,11 +13,11 @@ final class AllowedContentTests: XCTestCase {
         let page = PageHost(markdown: """
         ```mermaid
         sequenceDiagram
-            participant A as Alice<style>@import "data:text/css,article{outline:5px%20solid%20red}"</style> $$x$$
+            participant A as Alice<style>@import "data:text/css,.actor{outline:5px%20solid%20red}"</style> $$x$$
             A->>A: hello
         ```
         """)
-        try await page.wait(until: "getComputedStyle(document.getElementById('content')).outlineWidth === '5px'")
+        try await page.wait(until: "(actor => actor && getComputedStyle(actor).outlineWidth === '5px')(document.querySelector('#content .mermaid svg .actor'))")
     }
 
     func testFontInADiagramAppliesToItsLabels() async throws {

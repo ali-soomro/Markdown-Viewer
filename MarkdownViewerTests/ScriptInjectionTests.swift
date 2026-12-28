@@ -137,7 +137,7 @@ final class ScriptInjectionTests: XCTestCase {
                 XCTAssertEqual(redirect.policy, .cancel)
             }
             XCTAssertEqual(coordinator.commits, 1, "Only the template")
-            XCTAssertFalse(coordinator.hasRenderedForANavigation)
+            XCTAssertLessThanOrEqual(coordinator.renders, 2, "Once when the page is ready, and once when it has loaded")
             try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
         }
     }
