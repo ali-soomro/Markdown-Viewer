@@ -54,36 +54,70 @@ final class FileWatcherTests: XCTestCase {
         }
     }
 
-    /// A busy computer can make a check late, and the next one then follows it sooner.
+    /// A check is never early. A busy computer can make some late, so the eight quickest in a row count.
     func testChecksFourTimesASecond() async throws {
         let watcher = FileWatcher()
-        let isDone = expectation(description: "Nine checks, two of them less than 0.4 seconds apart")
-        isDone.assertForOverFulfill = false
-        var times: [ContinuousClock.Instant] = []
+        let isDone = expectation(description: "Eight checks in a row take two seconds, or a bit more")
+        var times: [ContinuousClock.Instant] = [] // only used by the checks
+        var ninth: ContinuousClock.Instant?
         watcher.steps.look = { path in
+            guard ninth == nil else { return FileVersion(path: path) }
             times.append(ContinuousClock.now)
-            if times.count >= 9 && zip(times, times.dropFirst()).contains(where: { $1 - $0 < .milliseconds(400) }) { isDone.fulfill() }
+            if times.count > 8, times[times.count - 1] - times[times.count - 9] < .milliseconds(2600) {
+                ninth = times[8]
+                isDone.fulfill()
+            }
             return FileVersion(path: path)
         }
         let start = ContinuousClock.now
         watcher.start(url: file) { _ in }
         await fulfillment(of: [isDone], timeout: 20)
-        watcher.watch?.checkNow() // Afterwards, only this reads the times.
-        watcher.stop()
-        XCTAssertGreaterThan(times[8] - start, .milliseconds(2200), "Nine checks take two and a quarter seconds")
+        XCTAssertGreaterThan(try XCTUnwrap(ninth) - start, .milliseconds(2200), "Nine checks take two and a quarter seconds")
     }
 
     func testOnlyTheReportIsOnTheMainThread() async throws {
         let watcher = FileWatcher()
-        let isDecoded = expectation(description: "Decoded in the background")
-        let isReported = expectation(description: "Reported on the main thread")
-        for expected in [isDecoded, isReported] { expected.assertForOverFulfill = false }
+        var steps: [String] = [] // only used by the checks, until the first report
+        var isReported = false
+        func note(_ step: String) { steps.append(step + (Thread.isMainThread ? " on the main thread" : "")) }
+        watcher.steps.look = { path in
+            note("look")
+            return FileVersion(path: path)
+        }
+        watcher.steps.open = { path in
+            note("open")
+            var opened = OpenFile(path: path)
+            let read = opened?.read
+            opened?.read = {
+                note("read")
+                return read?()
+            }
+            return opened
+        }
         watcher.steps.decode = { data in
-            if !Thread.isMainThread { isDecoded.fulfill() }
+            note("decode")
             return TextDecoder.decode(data)
         }
-        watcher.start(url: file) { _ in if Thread.isMainThread { isReported.fulfill() } }
-        await fulfillment(of: [isDecoded, isReported], timeout: 20)
+        watcher.start(url: file) { _ in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertEqual(steps, ["look", "look", "open", "read", "decode"])
+            isReported = true
+            watcher.stop()
+        }
+        try await wait { isReported }
+    }
+
+    func testAFileThatIsNotThereYetIsShownWhenItComes() async throws {
+        try FileManager.default.removeItem(at: file)
+        let watcher = FileWatcher()
+        var seen: [String] = []
+        watcher.start(url: file, interval: 3600) { seen.append($0) }
+        await check(watcher, times: 20)
+        for text in ["one", "two"] {
+            try write(text)
+            await check(watcher, times: 2)
+        }
+        XCTAssertEqual(seen, ["one", "two"])
     }
 
     // The tests below make each check themselves.
@@ -128,17 +162,17 @@ final class FileWatcherTests: XCTestCase {
 
     func testOnlyOneReportWaitsForABusyMainQueue() async throws {
         let watcher = FileWatcher()
-        var reports = 0, reads = 0
-        watcher.steps.open = { path in
-            reads += 1
-            return OpenFile(path: path)
+        var reports = 0, looks = 0
+        watcher.steps.look = { path in
+            looks += 1
+            return FileVersion(path: path)
         }
         watcher.start(url: file, interval: 3600) { _ in reports += 1 }
         for text in ["two", "three", "four"] {
             try write(text)
             for _ in 1...3 { watcher.check() }
         }
-        XCTAssertEqual(reads, 1, "Nothing is read while a report waits")
+        XCTAssertEqual(looks, 2, "Nobody looks at the file while a report waits")
         await reportsAreDone()
         XCTAssertEqual(reports, 1)
         await check(watcher, times: 2)
@@ -266,11 +300,14 @@ final class FileWatcherTests: XCTestCase {
             XCTAssertNotEqual(opened.version, FileVersion(path: file.path))
         }
 
-        let version = FileVersion(path: file.path), aside = folder.appendingPathExtension("old")
+        let aside = folder.appendingPathExtension("old")
         defer { try? FileManager.default.removeItem(at: aside) }
-        let opened = OpenFile(path: file.path, didOpen: { XCTAssertEqual(rename(self.folder.path, aside.path), 0) })
-        XCTAssertNotNil(version)
-        XCTAssertEqual(opened?.version, version, "The version is that of the open file")
+        try write("one")
+        let opened = OpenFile(path: file.path, didOpen: {
+            self.overwrite("another text")
+            XCTAssertEqual(rename(self.folder.path, aside.path), 0)
+        })
+        XCTAssertEqual(opened?.version.size, 12, "The version is that of the open file")
     }
 
     func testOnlyFilesAreOpened() async {

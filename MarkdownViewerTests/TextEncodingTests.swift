@@ -129,11 +129,20 @@ final class TextEncodingTests: XCTestCase {
         try XCTUnwrap(sample.data(using: encoding))
     }
 
+    /// Lets the watcher read a file with these bytes.
     private func check(_ data: Data, reads expected: String,
                        file: StaticString = #filePath, line: UInt = #line) throws {
         let reloaded = MarkdownDocument()
         reloaded.text = "old text"
-        reloaded.reload(TextDecoder.decode(data))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let watcher = FileWatcher()
+        watcher.start(url: url, interval: 3600) { reloaded.reload($0) }
+        for _ in 1...9 { watcher.check() } // An empty file is only shown after nine.
+        let isReported = expectation(description: "The report is done")
+        DispatchQueue.main.async { isReported.fulfill() }
+        wait(for: [isReported], timeout: 20)
         XCTAssertEqual(Array(reloaded.text.unicodeScalars), Array(expected.unicodeScalars), file: file, line: line)
     }
 }
