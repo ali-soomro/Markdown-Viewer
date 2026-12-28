@@ -84,7 +84,7 @@
 
   // The page has the address of the document's folder, so WebKit would follow a link such as "#setup" to that folder.
   document.addEventListener('click', event => {
-    const link = event.target.closest('a[href^="#"]:not(.mermaid *)');
+    const link = event.target.closest('#content a[href^="#"]:not(.mermaid *)');
     if (!link) return;
     event.preventDefault();
     scrollToHeading(md.utils.lib.mdurl.decode(link.getAttribute('href').slice(1)));

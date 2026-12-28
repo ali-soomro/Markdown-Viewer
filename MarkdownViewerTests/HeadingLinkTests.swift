@@ -49,9 +49,18 @@ final class HeadingLinkTests: XCTestCase {
     func testIgnoresDiagrams() async throws {
         let diagram = "```mermaid\nflowchart LR\n  A[\"<h2 id='setup'>Label</h2>\"] --> B[\"<a href='#setup'>Go</a>\"]\n```"
         let page = try await openPage("[Go](#setup)\n\n\(filler)\(diagram)\n\n\(filler)## Setup\n\n\(filler)")
-        try await page.wait(until: "document.querySelector('.mermaid h2#setup')", timeout: 60)
-        let inDiagram = try await page.evaluate("document.querySelector('.mermaid a').click(); [stopped, scrollY]")
+        // At once, because another render would replace the diagram.
+        try await page.wait(until: "document.querySelector('.mermaid h2#setup') && (document.querySelector('.mermaid a').click(), true)", timeout: 60)
+        let inDiagram = try await page.evaluate("[stopped, scrollY]")
         XCTAssertEqual(inDiagram as? [Int], [0, 0])
+        // Mermaid draws at the end of the page before the diagram gets its place.
+        let whileDrawing = try await page.evaluate("""
+            stopped = null;
+            document.body.append(Object.assign(document.createElement('a'), { href: '#setup' }));
+            document.body.lastChild.click();
+            [stopped, scrollY]
+            """)
+        XCTAssertEqual(whileDrawing as? [Int], [0, 0])
         let reached = try await page.evaluate("document.querySelector('p a').click(); Math.abs(lastHeading().getBoundingClientRect().top) < 2")
         XCTAssertEqual(reached as? Bool, true)
     }
@@ -62,6 +71,15 @@ final class HeadingLinkTests: XCTestCase {
             let state = try await page.evaluate("document.querySelector('a').click(); [stopped, scrollY]")
             XCTAssertEqual(state as? [Int], [0, 0], link)
         }
+    }
+
+    func testReloadDoesNotUndoTheJumpToTheTop() async throws {
+        let page = try await openPage("\(filler)[Go](#)\n\n\(filler)")
+        let before = try await page.evaluate("scrollTo(0, 500); const y = scrollY; render(__lastMarkdown); document.querySelector('a').click(); y")
+        XCTAssertEqual(before as? Int, 500)
+        try await waitForFrames(page)
+        let after = try await page.evaluate("scrollY")
+        XCTAssertEqual(after as? Int, 0)
     }
 
     func testReloadDoesNotUndoTheJump() async throws {
@@ -91,6 +109,8 @@ final class HeadingLinkTests: XCTestCase {
     private func openPage(_ markdown: String) async throws -> PageHost {
         let page = PageHost(markdown: markdown, baseDirectory: URL(fileURLWithPath: "/tmp/docs/", isDirectory: true))
         try await page.wait(until: "document.querySelector('#content a')", timeout: 60)
+        // The document is rendered once more when the page has finished loading.
+        for _ in 0..<3000 where try page.webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
         try await page.evaluate("""
             var stopped = null;
             window.addEventListener('click', event => { stopped = event.defaultPrevented; event.preventDefault(); });
