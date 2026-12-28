@@ -25,8 +25,10 @@ final class LocalImageTests: XCTestCase {
             ("sch\u{F6}n.png", "docs/scho\u{308}n.png"), ("gru\u{308}n.png", "docs/gr\u{FC}n.png"),
             ("query.png?raw=true#x", "docs/query.png"), ("UPPER.PNG", "docs/UPPER.PNG"),
             ("a%2Fb.png", "docs/a%2Fb.png"), ("a%00.png", "docs/a%00.png"), ("50%.png", "docs/50%.png"), ("a&b=c+d.png", "docs/a&b=c+d.png"),
-            ("slash.png/", "docs/slash.png"), ("linked/../parent.png", "docs/parent.png"),
+            ("linked/../parent.png", "docs/parent.png"),
             ("linked/%2E%2e/escaped.png", "docs/escaped.png"), ("missing/.%2E/dots.png", "docs/dots.png"), ("ending%2epng", "docs/ending.png"),
+            ("//\(folder.path(percentEncoded: true))docs/missing/%2E%2E/slashes.png", "docs/slashes.png"), ("a%2Eb:colon.png", "docs/a.b:colon.png"),
+            ("//localhost\(folder.path(percentEncoded: true))docs/here.png", "docs/here.png"), ("../docs/./again.png", "docs/again.png"),
         ]
         for (index, file) in files.enumerated() { try write(png(width: index + 1), to: file.1) }
         try write(png(width: 93), to: "docs/a/b.png") // not the one meant by a%2Fb.png
@@ -39,6 +41,26 @@ final class LocalImageTests: XCTestCase {
         let page = PageHost(markdown: (files.map(\.0) + ["link.png", "drawing.svg", "figure.pdf"]).map { "![](\($0))" }.joined(separator: "\n"),
                             baseDirectory: folder.appendingPathComponent("docs", isDirectory: true))
         try await waitForWidths(Array(1...files.count) + [90, 91, 92], on: page)
+    }
+
+    /// The file is red, but the part of it that the address asks for is blue.
+    func testAnAddressCanChooseAPartOfAnSVG() async throws {
+        try write(Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>rect { fill: #f00 } rect:target { fill: #00f }</style>
+        <rect id="part" width="100" height="100"/></svg>
+        """.utf8), to: "a.svg")
+        for (address, isBlue) in [("a.svg", false), ("a.svg#part", true)] {
+            let page = PageHost(markdown: "![](\(address))", baseDirectory: folder)
+            try await waitForWidths([100], on: page)
+            let place = try await page.evaluate("(({ x, y }) => [x, y])(document.querySelector('#content img').getBoundingClientRect())") as? [Double] ?? []
+            let configuration = WKSnapshotConfiguration()
+            configuration.rect = CGRect(x: place[0] + 40, y: place[1] + 40, width: 10, height: 10)
+            let picture = try await page.webView.takeSnapshot(configuration: configuration)
+            let data = try XCTUnwrap(picture.tiffRepresentation)
+            let color = try XCTUnwrap(NSBitmapImageRep(data: data)?.colorAt(x: 5, y: 5)?.usingColorSpace(.sRGB))
+            XCTAssertEqual(color.blueComponent > 0.5, isBlue, address)
+            XCTAssertEqual(color.redComponent > 0.5, !isBlue, address)
+        }
     }
 
     func testDocumentWithoutAFileShowsImagesByAbsolutePath() async throws {
@@ -64,7 +86,7 @@ final class LocalImageTests: XCTestCase {
         let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c)", baseDirectory: folder)
         try await page.wait(until: "document.querySelectorAll('#content img').length === 4", timeout: 60)
         let addresses = try await page.evaluate("Array.from(document.querySelectorAll('#content img'), image => image.getAttribute('src'))") as? [String]
-        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "%23c#c"].map { "local-image:///?" + $0 })
+        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "%23c#c"].map { "local-image:///?.%2F" + $0 })
         let html = try await page.evaluate("document.body.innerHTML") as? String
         let id = try XCTUnwrap(folder.lastPathComponent.split(separator: " ").last)
         XCTAssertEqual(html?.contains(id), false, html ?? "nil")

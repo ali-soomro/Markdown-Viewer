@@ -91,13 +91,24 @@
     });
   });
 
-  // The app reads local images for the page, see LocalImages.swift. It gets the address as it is in the document, because
-  // styles in a diagram can read what is in the page, and should not learn where the document is. The part after "#" can choose a part of an SVG.
+  // The app reads local images for the page, see LocalImages.swift. It gets addresses that start at the document's folder,
+  // because styles in a diagram can read what is in the page, and should not learn where that is. So WebKit works them out
+  // for made-up folders with a name that no document can know, and this counts how many of them are left.
+  const madeUp = 'made-up' + Math.random() + '/', depth = 100;
+  function localImage(address) {
+    let url;
+    try {
+      url = new URL(address, 'file:///' + madeUp.repeat(depth));
+    } catch { return address; }
+    if (url.protocol !== 'file:') return address;
+    const parts = url.href.split(madeUp);
+    const path = parts.length > 1 ? './' + '../'.repeat(depth - parts.length + 1) + parts.at(-1) : url.href;
+    return 'local-image:///?' + encodeURIComponent(path) + url.hash; // The part after "#" can choose a part of an SVG.
+  }
+
   const imageElement = md.renderer.rules.image;
   md.renderer.rules.image = function (tokens, index) {
-    const link = document.createElement('a');
-    const address = link.href = tokens[index].attrGet('src');
-    if (link.protocol === 'file:') tokens[index].attrSet('src', 'local-image:///?' + encodeURIComponent(address) + link.hash);
+    tokens[index].attrSet('src', localImage(tokens[index].attrGet('src')));
     return imageElement.apply(this, arguments);
   };
 
