@@ -115,10 +115,16 @@ enum TextDecoder {
 
     /// Foundation's decoder rejects the whole file if it has one of the five bytes Windows-1252 leaves undefined.
     private static func decodeWindows1252(_ data: Data) -> String {
-        String(decoding: data.map { windows1252[Int($0)].value }, as: UTF32.self)
+        var utf8: [UInt8] = []
+        utf8.reserveCapacity(data.count)
+        for byte in data {
+            if byte < 0x80 { utf8.append(byte) } else { utf8 += windows1252[Int(byte) - 0x80] }
+        }
+        return String(decoding: utf8, as: UTF8.self)
     }
 
-    private static let windows1252: [Unicode.Scalar] = (UInt8.min...UInt8.max).map { byte in
-        String(data: Data([byte]), encoding: .windowsCP1252)?.unicodeScalars.first ?? "\u{FFFD}"
+    /// The UTF-8 of the bytes from 80 on. The others are ASCII.
+    private static let windows1252: [[UInt8]] = (0x80...UInt8.max).map { byte in
+        Array((String(data: Data([byte]), encoding: .windowsCP1252) ?? "\u{FFFD}").utf8)
     }
 }
