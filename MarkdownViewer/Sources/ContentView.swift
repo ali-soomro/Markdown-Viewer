@@ -12,11 +12,12 @@ struct ContentView: View {
             .navigationTitle(fileURL?.lastPathComponent ?? "Markdown")
             .onAppear { startWatching() }
             .onChange(of: fileURL) { _, _ in startWatching() }
+            .onChange(of: ObjectIdentifier(document)) { _, _ in startWatching() }
             .onDisappear { watcher.stop() }
     }
 
     private func startWatching() {
-        guard let url = fileURL else { return }
+        guard let url = fileURL else { return watcher.stop() }
         watcher.start(url: url) {
             document.reload(from: url)
         }
