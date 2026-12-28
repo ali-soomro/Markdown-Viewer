@@ -61,6 +61,18 @@ final class DiagramErrorTests: XCTestCase {
         }
     }
 
+    /// Labels can have HTML in them, also with the same tags and classes.
+    func testLabelsOfADiagramDoNotLookLikeErrors() async throws {
+        let label = "<div class='mermaid'><pre class='mermaid-error'>label</pre></div>"
+        let page = PageHost(markdown: fence("graph LR\n  A[\"\(label)\"]"))
+        let look = try await value(of: """
+            (label => label && [getComputedStyle(label).tabSize, getComputedStyle(label).color])
+              (document.querySelector('#content .mermaid svg .mermaid > pre.mermaid-error'))
+            """, on: page) as? [String]
+        XCTAssertEqual(look?.first, "8")
+        XCTAssertFalse(["rgb(248, 81, 73)", "rgb(209, 36, 47)"].contains(look?.last), "The danger colour")
+    }
+
     /// The parser draws a "---^" line below the one with the mistake, and counts a tab as one character.
     func testCaretIsBelowTheMistake() async throws {
         for diagram in ["graph TD\n  A --> ) and more", "graph TD\n\tA -->\t\t) and more"] {
