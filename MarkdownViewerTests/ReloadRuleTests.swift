@@ -22,6 +22,7 @@ final class ReloadRuleTests: XCTestCase {
     func testTheCountStartsAgainWhenTheFileStaysAsItIsShown() {
         XCTAssertEqual(reloads("aabcaade"), " !      ")
         XCTAssertEqual(reloads("aabcaadef"), " !      !")
+        XCTAssertEqual(reloads(".........bc..d"), "        !     ", "Also if that is empty")
     }
 
     func testAMissingFileKeepsTheText() {
@@ -44,6 +45,7 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertEqual(reloads("aa........."), " !        !")
         XCTAssertEqual(reloads("aa..,.,,..."), " !        !", "Touching it does not start the two seconds again")
         XCTAssertEqual(reloads("aa....::::."), " !        !", "Nor does another empty file")
+        XCTAssertEqual(reloads("aa.........:"), " !        !!", "The time is over for the next one too")
     }
 
     func testAnEmptyFileGetsTheFullTimeAgainAfterItWasMissing() {

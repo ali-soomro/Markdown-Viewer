@@ -310,18 +310,18 @@ final class FileWatcherTests: XCTestCase {
     }
 
     func testAFileThatCannotBeOpenedOrReadIsTriedAgain() async throws {
-        let watcher = FileWatcher(), folder = folder.path
+        let watcher = FileWatcher(), file = file
         var seen: [String] = [], attempts = 0
         watcher.steps.open = { path in
             attempts += 1
             guard attempts > 1 else { return nil }
-            // Reading a folder is an error of the system, like that of a volume which is gone.
+            // Without the right to read, that is an error of the system, like that of a volume which is gone.
             return OpenFile(path: path, willRead: { [attempts] in
                 guard attempts == 2 else { return }
-                let descriptor = Darwin.open(folder, O_RDONLY)
+                let descriptor = Darwin.open(file.path, O_WRONLY)
                 XCTAssertEqual(dup2(descriptor, $0.fileDescriptor), $0.fileDescriptor)
                 close(descriptor)
-            })
+            }, didRead: { [attempts] _ in XCTAssertGreaterThan(attempts, 2, "That was an error and not the end of the file") })
         }
         watcher.start(url: file, interval: 3600) { seen.append($0) }
         await check(watcher, times: 3)
@@ -378,11 +378,22 @@ final class FileWatcherTests: XCTestCase {
     }
 
     /// A program writes every ten milliseconds, so each check finds another version. It only waits while the version of every
-    /// third check is opened. A watcher that waits for a pause, or for the same version twice, would report nothing here.
+    /// third check is opened. A watcher that waits for a pause, or for the same version twice, would report nothing here. A
+    /// busy computer can make a pause, so this tries again then.
     func testAFileThatIsWrittenWithoutAPauseIsShownMeanwhile() async throws {
+        for _ in 1...30 {
+            let (looksAtReports, longestPause) = try await reportsWhileWriting()
+            guard longestPause < .milliseconds(40) else { continue }
+            return XCTAssertEqual(looksAtReports, [3, 6])
+        }
+        XCTFail("The writer was never without a pause")
+    }
+
+    private func reportsWhileWriting() async throws -> ([Int], Duration) {
         let watcher = FileWatcher(), handle = try FileHandle(forWritingTo: file), condition = NSCondition()
         try handle.seekToEnd() // Each write makes the file longer, so it is another version whatever the time says.
         var writes = 0, writesAtLastLook = 0, looks = 0, isBeingOpened = false, isOver = false
+        var lastWrite = ContinuousClock.now, longestPause = Duration.zero
         defer { condition.change { isOver = true } }
         watcher.steps.look = { path in
             condition.change {
@@ -403,13 +414,15 @@ final class FileWatcherTests: XCTestCase {
                 while isBeingOpened && !isOver { condition.wait() }
                 handle.write(Data("x".utf8))
                 writes += 1
+                longestPause = max(longestPause, ContinuousClock.now - lastWrite)
+                lastWrite = ContinuousClock.now
                 return !isOver
             }) { usleep(10_000) }
         }
         var looksAtReports: [Int] = []
         watcher.start(url: file) { _ in looksAtReports.append(condition.change { looks }) }
-        try await wait { looksAtReports.count >= 2 }
-        XCTAssertEqual(looksAtReports.prefix(2), [3, 6])
+        for _ in 0..<1000 where looksAtReports.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
+        return condition.change { (Array(looksAtReports.prefix(2)), max(longestPause, ContinuousClock.now - lastWrite)) }
     }
 
     func testAFileThatKeepsChangingIsShownAtEveryThirdCheck() async throws {
