@@ -6,16 +6,21 @@ import Foundation
 /// It looks at the path four times a second instead of keeping the file open, so replacing the file, or a folder above
 /// it, needs no special care.
 final class FileWatcher: ObservableObject {
-    /// Tests replace these to notice a check, or to change the file at a certain moment.
-    var look: (String) -> FileVersion? = { FileVersion(path: $0) }
-    var openFile: (String) -> OpenFile? = { OpenFile(path: $0) }
+    /// Tests replace these to notice a step, or to change the file at a certain moment.
+    struct Steps {
+        var look: (String) -> FileVersion? = { FileVersion(path: $0) }
+        var open: (String) -> OpenFile? = { OpenFile(path: $0) }
+        var decode: (Data) -> String = TextDecoder.decode
+    }
+
+    var steps = Steps()
     private(set) var watch: Watch?
 
     deinit { stop() }
 
     func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping (String) -> Void) {
         stop()
-        watch = Watch(url: url, look: look, openFile: openFile, interval: interval, onChange: onChange)
+        watch = Watch(url: url, steps: steps, interval: interval, onChange: onChange)
     }
 
     func stop() {
@@ -30,8 +35,7 @@ final class FileWatcher: ObservableObject {
 /// One run of the watcher, from start to stop.
 final class Watch {
     private let url: URL
-    private let look: (String) -> FileVersion?
-    private let openFile: (String) -> OpenFile?
+    private let steps: FileWatcher.Steps
     private var onChange: ((String) -> Void)?
     /// Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
     private let queue = DispatchQueue(label: "FileWatcher")
@@ -40,11 +44,9 @@ final class Watch {
     private var rule = ReloadRule()
     private var isReporting = false
 
-    init(url: URL, look: @escaping (String) -> FileVersion?, openFile: @escaping (String) -> OpenFile?,
-         interval: TimeInterval, onChange: @escaping (String) -> Void) {
+    init(url: URL, steps: FileWatcher.Steps, interval: TimeInterval, onChange: @escaping (String) -> Void) {
         self.url = url
-        self.look = look
-        self.openFile = openFile
+        self.steps = steps
         self.onChange = onChange
         timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + interval, repeating: interval)
@@ -61,12 +63,12 @@ final class Watch {
 
     private func check() {
         guard !isReporting else { return }
-        let version = look(url.path)
+        let version = steps.look(url.path)
         // If it is another file by now, or cannot be read, the next check decides again.
-        guard rule.shouldReload(version), let file = openFile(url.path), file.version == version,
+        guard rule.shouldReload(version), let file = steps.open(url.path), file.version == version,
               let data = file.read() else { return }
         rule.didReload(version)
-        let text = TextDecoder.decode(data) // here, because it can take long
+        let text = steps.decode(data) // here, because it can take long
         isReporting = true
         DispatchQueue.main.async { [self] in
             onChange?(text)
