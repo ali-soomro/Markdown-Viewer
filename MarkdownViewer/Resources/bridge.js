@@ -196,6 +196,7 @@
   }
 
   let blockTexts = []; // what each block is compared by, before diagrams are drawn
+  let itemTexts = new Map(); // the part of that for each list item
   // Until all diagrams are drawn: the block that stays and its distance from the top of the window, or else the share of the
   // page above the window, and the scroll position.
   let reading = null;
@@ -248,25 +249,31 @@
     return document.documentElement.scrollHeight - document.documentElement.clientHeight;
   }
 
-  // The HTML of a block without what is not its own: the number in the id of a repeated heading, which changes with the
-  // headings above it, and the lists directly in an item, whose items are blocks too. Only headings have ids. Lists and
-  // tables are no blocks, so each item tells the kind of its list, and the first one that a list begins there.
+  // The HTML of a block, but without the number in the id of a repeated heading, which changes with the headings above it.
+  // Only headings have ids. Lists and tables are no blocks, so each item tells the kind of its list, and the first one that
+  // a list begins there.
   function textToCompare(block) {
+    if (block.matches('li')) return [block.parentElement.tagName, !block.previousElementSibling, itemTexts.get(block)].join();
     const copy = block.cloneNode(true);
     for (const heading of [copy, ...copy.querySelectorAll('[id]')]) heading.removeAttribute('id');
-    if (!block.matches('li')) return copy.outerHTML;
-    copy.querySelectorAll(':scope > :is(ul, ol)').forEach(list => list.remove());
-    // The line breaks next to other blocks depend on the lists, but are not shown.
-    const isBlock = node => !node || /^(P|PRE|BLOCKQUOTE|HR|H[1-6]|TABLE|DIV)$/.test(node.nodeName);
-    copy.normalize();
-    for (const node of copy.childNodes) {
-      if (node.nodeType !== Node.TEXT_NODE) continue;
-      let start = 0, end = node.data.length;
-      if (isBlock(node.previousSibling)) while (start < end && node.data[start] === '\n') start++;
-      if (isBlock(node.nextSibling)) while (start < end && node.data[end - 1] === '\n') end--;
-      node.data = node.data.slice(start, end);
+    return copy.outerHTML;
+  }
+
+  // The parts of a list item without the lists directly in it, whose items are blocks too. This takes them from the parsed
+  // Markdown, because the line breaks in the HTML depend on these lists.
+  function itemText(tokens, start) {
+    const level = tokens[start].level + 1;
+    let text = '', isInList = false;
+    for (let i = start + 1; tokens[i].level >= level; i++) {
+      const token = tokens[i];
+      if (token.level === level && /^(bullet|ordered)_list_/.test(token.type)) isInList = token.nesting > 0;
+      else if (isInList) continue;
+      else if (token.hidden) text += token.nesting < 0 ? '\n' : ''; // a paragraph without <p>
+      else if (token.type === 'fence') text += JSON.stringify([token.info, token.content]); // Colors would take time.
+      else if (token.type === 'heading_open') text += '<' + token.tag + '>';
+      else text += md.renderer.render([token], md.options, {});
     }
-    return [block.parentElement.tagName, !block.previousElementSibling, copy.innerHTML].join();
+    return text;
   }
 
   // Finds the new index of an old block. The end of the document comes first, because all text after a block that is
@@ -320,7 +327,13 @@
   window.render = function (markdown) {
     const el = document.getElementById('content');
     preserveScroll(() => {
-      el.innerHTML = md.render(markdown || '');
+      const env = {}, tokens = md.parse(markdown || '', env);
+      el.innerHTML = md.renderer.render(tokens, md.options, env);
+      const items = el.querySelectorAll('li');
+      itemTexts = new Map();
+      tokens.forEach((token, i) => {
+        if (token.type === 'list_item_open') itemTexts.set(items[itemTexts.size], itemText(tokens, i));
+      });
     });
     renderMermaid(el);
   };

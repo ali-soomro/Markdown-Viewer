@@ -72,10 +72,12 @@ final class ReadingPositionTests: XCTestCase {
         func coded(_ list: String, _ block: String = "  ```\n  Code\n  ```") -> String {
             Self.above + items("- Same\n" + block, 29) + "- Same\n" + list + block + "\n" + items("- Same\n" + block, 30) + "\n" + Self.below
         }
+        func lined(_ list: String) -> String { Self.above + items("- Same\n  End", 29) + "- Same\n" + list + "  End\n" + items("- Same\n  End", 30) + "\n" + Self.below }
         for (name, old, new, selector, index) in [
             ("added to a nested numbered list", nested[0], nested[0] + items("   1. Added", 25), "li li", 50),
             ("added to a nested bulleted list", nested[1], nested[1] + items("   - Added", 25), "li li", 50),
             ("first inner list", bullets + Self.below, Self.above + items("- Same", 50) + items("  - Added", 25) + items("- Same", 50) + "\n" + Self.below, "li", 49),
+            ("list between two lines", lined(""), lined("  - # Added\n"), "li", 29),
             ("list before code", coded(""), coded("  - Added\n"), "li", 29),
             ("list before a quote", coded("", "  > Quote"), coded("  - Added\n", "  > Quote"), "li", 29),
             ("text after the inner list", loose(""), loose("  - Added\n\n"), "li", 29),
@@ -144,6 +146,15 @@ final class ReadingPositionTests: XCTestCase {
         let page = try await openPage()
         let start = "Same.\n\n" + Self.above + "Same.\n\n", end = "Read this.\n\n" + Self.below
         let moved = try await reload(page, from: start + end, to: start + Self.added + end + Self.added, reading: "Same.", at: 5)
+        XCTAssertLessThan(moved, 1.5)
+    }
+
+    /// The reader should not follow the item to its new place, because it was edited too.
+    func testALineBreakThatIsWrittenAsAnEntityCounts() async throws {
+        let page = try await openPage()
+        let read = "Read this.\n\n"
+        let moved = try await reload(page, from: Self.above + "- Item&#10;\n\n" + read + Self.below,
+                                     to: Self.added + Self.above + read + Self.below + "- Item\n\n" + Self.added, reading: "Read this.", at: 40)
         XCTAssertLessThan(moved, 1.5)
     }
 
@@ -581,6 +592,24 @@ final class ReadingPositionTests: XCTestCase {
     }
 
     /// The reader looks for something else and comes back while a diagram is drawn.
+    /// While the first diagram is drawn the reader is elsewhere, so the same position shows other text later.
+    func testOnceTheReaderIsElsewhereNothingIsPutBack() async throws {
+        let page = try await openPage()
+        let old = Self.above + Self.diagram + Self.diagram + "Read this.\n\n" + Self.below
+        try await openDrawn(page, old, count: 2)
+        try await holdDiagrams(page)
+        try await page.evaluate("scrollTo(0, scrollY + place('Read this.') - 5); render(\(quoted(old + Self.added))); var y = scrollY")
+        for (index, position) in ["y - 400", "y"].enumerated() {
+            try await page.wait(until: "held.length === \(index + 1)", timeout: 60)
+            try await page.evaluate("scrollTo(0, \(position))")
+            try await waitForFrames(page)
+            try await page.evaluate("held[\(index)]()")
+            try await waitUntilDrawn(page, count: index + 1)
+        }
+        let moved = try await page.evaluate("scrollY - y") as? Int
+        XCTAssertEqual(moved, 0)
+    }
+
     func testAReaderWhoScrollsAwayAndBackKeepsTheText() async throws {
         let page = try await openPage()
         let old = Self.above + Self.diagram + "Read this.\n\n" + Self.below
