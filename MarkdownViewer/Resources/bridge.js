@@ -29,10 +29,51 @@
       .replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}\- ]/gu, '').replace(/ /g, '-');
   }
 
+  md.block.ruler.before('table', 'front_matter', showFrontMatter);
+
+  // YAML at the very start of a file is shown as code. Markdown would make it a rule and a huge heading.
+  // A file can also start with a rule, so the first line that is not empty or a YAML comment must look like "key: value".
+  function showFrontMatter(state, startLine) {
+    if (startLine > 0) return false;
+    const found = /^---\n([^]*?)\n---(?:\n|$)/.exec(state.src);
+    if (!found) return false;
+    const lines = found[1].split('\n');
+    const isBlank = line => /^[ \t]*$/.test(line);
+    const first = lines.find(line => !isBlank(line) && !line.startsWith('#'));
+    if (!first || !/^\p{L}/u.test(first) || !/:(?:[ \t]|$)/.test(first)) return false;
+    if (isBlank(lines[0]) || isBlank(lines[lines.length - 1])) return false;
+    if (lines.some(line => line.startsWith('...'))) return false; // also ends YAML, so the "---" below belongs to the text
+    state.push('code_block', 'code', 0).content = found[1] + '\n'; // without colors, which can take long for long lines
+    state.line = lines.length + 2;
+    return true;
+  }
+
   // Without a scheme only www. addresses and email addresses become links, as on GitHub. Linkify also finds
   // other domains, which would turn file names such as README.md or setup.py into web links.
   const findLinks = md.linkify.match.bind(md.linkify);
   md.linkify.match = text => findLinks(text).filter(link => link.schema.endsWith(':') || /^www\./i.test(link.text));
+
+  // Footnotes are not supported, so "[^1]: Source" is shown as text. Markdown-it would make "[^1]" a link to "Source".
+  const linkDefinition = md.block.ruler.__rules__.find(rule => rule.name === 'reference').fn; // there is no public getter
+  md.block.ruler.at('reference', (state, startLine, endLine) => {
+    const links = state.env.references;
+    state.env.references = {};
+    const found = linkDefinition(state, startLine, endLine);
+    const [[label, link] = ['']] = Object.entries(state.env.references);
+    state.env.references = links;
+    const isFootnote = label.startsWith('^');
+    if (link && !isFootnote) (state.env.references ??= {})[label] ??= link; // the first definition of a label counts
+    if (isFootnote) {
+      state.push('paragraph_open', 'p', 1);
+      const text = state.push('inline', '', 0);
+      text.content = state.getLines(startLine, state.line, state.blkIndent, false).trim();
+      text.children = [];
+      state.push('paragraph_close', 'p', -1);
+      // Keeps it apart from the next text in a list without blank lines, which has no <p> tags.
+      state.push('html_block', '', 0).content = '\n';
+    }
+    return found;
+  });
 
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -49,6 +90,65 @@
     mermaidInitialized = true;
   }
 
+  // Two kinds of diagram send Mermaid into an endless loop, which freezes the page for good and which no timeout can
+  // interrupt. So change Mermaid's own data objects, which all diagrams of a type share, to refuse these diagrams.
+  async function refuseEndlessDiagrams() {
+    refuseEndlessGantt((await window.mermaid.mermaidAPI.getDiagramFromText('gantt')).db);
+    refuseEndlessChart((await window.mermaid.mermaidAPI.getDiagramFromText('xychart-beta')).db);
+  }
+
+  // A task gets a day longer for every excluded day in it, which never ends if no working day follows. Mermaid looks
+  // up each day in the list of included days, and if it is not there, up to three times in the list of excluded days:
+  // as a weekend, as a weekday and as a date. Both lists are new for each chart, so they can count the excluded days.
+  const MOST_EXCLUDED_DAYS = 40000; // in a row, over 100 years
+  function refuseEndlessGantt(gantt) {
+    const { getTasks, getIncludes, getExcludes } = gantt;
+    gantt.getTasks = () => {
+      const includes = getIncludes(), excludes = getExcludes();
+      let excludedDays = 0, lookups = 0;
+      includes.includes = function (day) {
+        const isIncluded = Array.prototype.includes.call(this, day);
+        // The days before this one were all excluded. This one is counted too, until a lookup shows that it is not.
+        if (excludedDays > MOST_EXCLUDED_DAYS) throw new Error('The days this chart excludes leave no working day for a task.');
+        excludedDays = isIncluded ? 0 : excludedDays + 1;
+        lookups = 0;
+        return isIncluded;
+      };
+      excludes.includes = function (day) {
+        const isExcluded = Array.prototype.includes.call(this, day);
+        if (++lookups === 3 && !isExcluded) excludedDays = 0;
+        return isExcluded;
+      };
+      try {
+        return getTasks();
+      } finally { // Mermaid uses the lists again to draw the excluded days, which always ends.
+        delete includes.includes;
+        delete excludes.includes;
+      }
+    };
+  }
+
+  // Mermaid spreads the values of a plot evenly over a numeric x-axis, which never ends if a step is too small to
+  // change the position. So go through the same steps first. Without an x-axis, the first plot sets the range.
+  function refuseEndlessChart(chart) {
+    const { clear, setXAxisRangeData, setXAxisBand, setLineData, setBarData } = chart;
+    let range = null; // empty for an x-axis with categories
+    const checked = setData => (title, values) => {
+      const [min, max] = range ??= [1, values.length];
+      const step = (max - min) / (values.length - 1);
+      for (let x = min; x <= max; x += step) {
+        if (x + step === x) throw new Error('The values of this chart cannot be spread over the range of its x-axis.');
+      }
+      setData(title, values);
+    };
+    chart.clear = () => { range = null; clear(); };
+    chart.setXAxisRangeData = (min, max) => { range = [min, max]; setXAxisRangeData(min, max); };
+    chart.setXAxisBand = categories => { range = []; setXAxisBand(categories); };
+    chart.setLineData = checked(setLineData);
+    chart.setBarData = checked(setBarData);
+  }
+
+  let endlessDiagramsRefused = null;
   async function renderMermaid(root) {
     if (!window.mermaid) return;
     if (!mermaidInitialized) ensureMermaid();
@@ -60,6 +160,7 @@
       const container = document.createElement('div');
       container.className = 'mermaid';
       try {
+        await (endlessDiagramsRefused ??= refuseEndlessDiagrams());
         const { svg } = await window.mermaid.render(id, src);
         container.innerHTML = svg;
       } catch (e) {
@@ -69,15 +170,38 @@
     }
   }
 
+  let pendingRestore = 0;
   function preserveScroll(fn) {
     const y = window.scrollY;
     const max = document.documentElement.scrollHeight - window.innerHeight;
     const ratio = max > 0 ? y / max : 0;
     fn();
-    requestAnimationFrame(() => {
+    cancelAnimationFrame(pendingRestore);
+    pendingRestore = requestAnimationFrame(() => {
       const newMax = document.documentElement.scrollHeight - window.innerHeight;
       window.scrollTo(0, Math.round(ratio * newMax));
     });
+  }
+
+  // The page has the address of the document's folder, so WebKit would follow a link such as "#setup" to that folder.
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]:not(.mermaid *)');
+    // While Mermaid draws, the diagram is outside the document.
+    if (!link || !document.getElementById('content').contains(link)) return;
+    event.preventDefault();
+    scrollToHeading(md.utils.lib.mdurl.decode(link.getAttribute('href').slice(1)));
+  });
+
+  // Looks only at the document's own headings, because the element around them and the parts of diagrams have ids too.
+  function scrollToHeading(id) {
+    const el = document.getElementById('content');
+    const headings = el.querySelectorAll(':is(h1, h2, h3, h4, h5, h6):not(.mermaid *)');
+    // A heading without letters or digits has an empty id, but "#" always means the top.
+    const heading = Array.from(headings).find(h => h.id !== '' && h.id === id);
+    const isTop = id === '' || id.toLowerCase() === 'top';
+    if (!heading && !isTop) return;
+    cancelAnimationFrame(pendingRestore);
+    if (heading) heading.scrollIntoView(); else window.scrollTo(0, 0);
   }
 
   window.render = function (markdown) {
