@@ -60,37 +60,38 @@
   // emphasis and code were found, and so cannot change how anything else is read.
   md.core.ruler.after('linkify', 'comments', state => {
     for (const block of state.tokens) {
-      if (block.type === 'inline' && block.content.includes('<!--')) block.children = withoutComments(block.children, state.Token);
+      if (block.type === 'inline' && block.content.includes('<!--')) block.children = withoutComments(block, state.Token);
     }
   });
 
-  function withoutComments(tokens, Token) {
+  function withoutComments(block, Token) {
+    const marks = /(<!--(?:-?>)?|-->)/; // "<!-->" and "<!--->" are complete comments
     const kept = [];
-    const starts = []; // for each level of links and emphasis, where in `kept` a comment begins that has no end yet
-    for (const token of tokens) {
-      const level = token.level;
-      starts.length = Math.min(starts.length, level + 1); // a comment cannot end outside the link it began in
-      const last = kept[kept.length - 1];
-      const isAddress = last?.type === 'link_open' && last.info === 'auto'; // shows where the link goes, so keep it whole
-      if (token.type !== 'text' || isAddress) {
+    let start = null; // where in `kept` a comment begins that has no end yet
+    let marksInText = 0;
+    for (const token of block.children) {
+      const parts = token.type === 'text' ? token.content.split(marks) : [''];
+      marksInText += (parts.length - 1) / 2;
+      if (token.type !== 'text' || token.level > 0) {
+        // A comment that began outside a link or emphasis but ends inside it stays.
+        if (parts.some(part => part.endsWith('-->'))) start = null;
         kept.push(token);
         continue;
       }
-      for (const part of token.content.split(/(<!--(?:-?>)?|-->)/)) { // "<!-->" and "<!--->" are complete comments
-        const isInComment = starts[level] !== undefined;
-        if (part.endsWith('-->') && (isInComment || part !== '-->')) {
-          if (isInComment) kept.length = starts[level];
-          starts.length = level;
+      for (const part of parts) {
+        if (part.endsWith('-->') && (start !== null || part !== '-->')) {
+          if (start !== null) kept.length = start;
+          start = null;
           continue;
         }
-        if (part === '<!--' && !isInComment) starts[level] = kept.length;
+        if (part === '<!--') start ??= kept.length;
         const text = new Token('text', '', 0);
         text.content = part;
-        text.level = level;
         kept.push(text);
       }
     }
-    return kept;
+    // If code, an address or an escape has taken one of the marks, it is not clear any more which belong together.
+    return marksInText === (block.content.split(marks).length - 1) / 2 ? kept : block.children;
   }
 
   function escapeHtml(s) {

@@ -22,7 +22,7 @@ final class CommentTests: XCTestCase {
 
     func testOtherTextStays() async throws {
         let shown = try await blocks(in: """
-            <!-- hidden -->`<!-- code -->` \\<!-- escaped --> <b>tag</b> <!-- unfinished
+            `<!-- code -->` \\<!-- escaped --> <b>tag</b> <!-- unfinished
 
             Next -->
 
@@ -39,12 +39,15 @@ final class CommentTests: XCTestCase {
         XCTAssertEqual(html, "one \ntwo")
     }
 
-    /// Comments are removed from the finished text, so they change nothing else.
+    /// Comments are removed from the finished text, so they change nothing else. If a part of one was read as something
+    /// else, all comments stay, because it is not clear any more what belongs to them.
     func testLinksAndImagesAreReadAsBefore() async throws {
-        for (markdown, expected) in [("http://a.com/(<!--b-->)<!-- c -->", #"<a href="http://a.com/(%3C!--b--%3E)">http://a.com/(<!--b-->)</a>"#),
-                                     ("[a <!-- b](c.md) d -->", #"<a href="c.md">a <!-- b</a> d -->"#),
+        for (markdown, expected) in [("http://a.com/(<!--b-->) <!-- c -->", #"<a href="http://a.com/(%3C!--b--%3E)">http://a.com/(<!--b-->)</a>"#),
+                                     ("[a <!-- b -->](c.md) <!-- d --> e", #"<a href="c.md">a <!-- b --></a>  e"#),
                                      ("![a <!-- b](c.png) d --> e", #"<img src="c.png" alt="a <!-- b"> d --> e"#),
-                                     ("*a <!-- b* <!-- c --> d", "<em>a <!-- b</em>  d")] {
+                                     ("a <!-- b *c --> d* e <!-- f --> g", "a <!-- b <em>c --> d</em> e  g"),
+                                     ("a <!-- b `c --> d` e <!-- f --> g", "a <!-- b <code>c --> d</code> e <!-- f --> g"),
+                                     (#"a <!-- b \--> c <!-- d --> e"#, "a <!-- b --> c <!-- d --> e")] {
             let html = try await paragraph(markdown)?.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
             XCTAssertEqual(html, expected, markdown)
         }
