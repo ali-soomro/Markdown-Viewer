@@ -360,6 +360,19 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(seen, ["é", "cafés"])
     }
 
+    func testANewWatchGivesAnEmptyFileTheFullTimeToo() async throws {
+        try write("")
+        let watcher = FileWatcher()
+        var seen: [String] = []
+        for checks in [5, 8] {
+            watcher.start(url: file, shown: "old", interval: 3600) { seen.append($0) }
+            await check(watcher, times: checks)
+            XCTAssertEqual(seen, [])
+        }
+        await check(watcher, times: 1)
+        XCTAssertEqual(seen, [""])
+    }
+
     /// As on a volume that stores times in whole seconds, if a file is edited twice within one.
     func testAnEditThatLooksLikeNoneIsShownAtTheTenthCheck() async throws {
         var info = stat()
@@ -467,15 +480,16 @@ final class FileWatcherTests: XCTestCase {
             }
             info.st_size = 3
             watcher.start(url: file, interval: 3600) { seen.append($0) }
-            for second in [1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1] {
+            for second in [1, 1, 2, 3] {
                 info.st_mtimespec.tv_sec = second
                 await check(watcher, times: 1)
             }
             if isEdited { try write("two") }
-            await check(watcher, times: 1) // reads the file again
+            info.st_mtimespec.tv_sec = 4
+            await check(watcher, times: 1) // the third change
             XCTAssertEqual(seen, isEdited ? ["one", "two"] : ["one"])
             try write("three")
-            info.st_mtimespec.tv_sec = 4
+            info.st_mtimespec.tv_sec = 5
             await check(watcher, times: 1)
             XCTAssertEqual(seen.last, isEdited ? "two" : "three")
             await check(watcher, times: 1)

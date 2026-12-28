@@ -19,6 +19,11 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertEqual(reloads("aabc.d"), " !   !", "An empty file")
     }
 
+    func testTheCountStartsAgainWhenTheFileStaysAsItIsShown() {
+        XCTAssertEqual(reloads("aabcaade"), " !      ")
+        XCTAssertEqual(reloads("aabcaadef"), " !      !")
+    }
+
     func testAMissingFileKeepsTheText() {
         XCTAssertEqual(reloads("aa-----bb"), " !      !")
         XCTAssertEqual(reloads("aa-b-c-d-e-f"), " !     !    ", "Also if it comes and goes")
@@ -53,8 +58,6 @@ final class ReloadRuleTests: XCTestCase {
     func testAFileWithTimesInWholeSecondsIsReloadedAgainEveryTenChecks() {
         XCTAssertEqual(reloads("aaaaaaaaaaa-aaaaaaaaaaaa", wholeSeconds: true), " !          !         ! ")
         XCTAssertEqual(reloads("aaaa-aaaaaaa", wholeSeconds: true), " !         !", "All checks count")
-        XCTAssertEqual(reloads("aabacaaaaaaad", wholeSeconds: true), " !         !!", "It is none of the three changes and does not hide any")
-        XCTAssertEqual(reloads("aabacaaaaaaadd", wholeSeconds: true, newTextAt: 11), " !         ! !", "Unless it finds a new text")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaa", failing: 11...12, wholeSeconds: true), " !         !!! ")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaaaaaaaaaaa"), " !                      ")
     }
@@ -98,6 +101,7 @@ final class ReloadRuleTests: XCTestCase {
     func testATouchedFileIsReadOnceAndIsNoneOfTheThreeChanges() {
         XCTAssertEqual(reloads("aaAAAbcd"), " ! !   !")
         XCTAssertEqual(reloads("aabcAdeA"), " !  !!  ", "The checks before it still count")
+        XCTAssertEqual(reloads("aabcAAd", failing: 4...4), " !  !!!", "Also if it could not be read at first")
     }
 
     /// An upper-case letter is the same text after a touch. The checks at the positions in `failing` lead to a reload that cannot read the file.

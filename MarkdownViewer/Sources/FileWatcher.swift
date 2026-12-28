@@ -143,8 +143,9 @@ struct FileVersion: Equatable {
 struct ReloadRule {
     private var reloaded: FileVersion?
     private var last: FileVersion?
-    /// What the last three checks with a new version have found since the last new text.
-    private var news: [FileVersion] = []
+    /// Checks that found text in a version that was not the last one read. Starts again when a new text was read, and when
+    /// the file stays as it was read.
+    private var changes = 0
     /// Since the last reload.
     private var checks = 0
     /// In a row.
@@ -158,15 +159,18 @@ struct ReloadRule {
         // Saving often starts by emptying the file, so an empty one gets two seconds.
         emptyChecks = version?.isEmpty == true ? emptyChecks + 1 : 0
         guard let version else { return false }
-        if version == reloaded { return version.canMissEdits && checks >= 10 }
+        if version == reloaded {
+            if isSettled { changes = 0 }
+            return version.canMissEdits && checks >= 10
+        }
         if version.isEmpty { return emptyChecks > 8 }
-        news = (news + [version]).suffix(3) // Only text counts: what follows an empty file is often still being written.
-        return isSettled || news.count == 3
+        changes += 1 // Only text counts: what follows an empty file is often still being written.
+        return isSettled || changes >= 3
     }
 
     /// The text can be new although the version is not, and the other way round.
     mutating func didReload(_ version: FileVersion?, isNew: Bool) {
-        news.removeAll { isNew || $0 == version }
+        if isNew { changes = 0 }
         reloaded = version
         checks = 0
     }
