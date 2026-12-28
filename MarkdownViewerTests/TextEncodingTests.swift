@@ -10,7 +10,7 @@ final class TextEncodingTests: XCTestCase {
                        try XCTUnwrap("“CAFÉ” — €5".data(using: .windowsCP1252)), Data("Héllo ".utf8) + Data([0xFF])]
         let texts = [sample, sample, "“CAFÉ” — €5", "Héllo \u{FFFD}"]
         for (data, text) in zip(samples, texts) {
-            let opened = try MarkdownDocument(configuration: DocumentConfigurations.read(data))
+            let opened = try MarkdownDocument(file: FileWrapper(regularFileWithContents: data))
             XCTAssertEqual(Array(opened.text.unicodeScalars), Array(text.unicodeScalars))
         }
     }
@@ -115,12 +115,14 @@ final class TextEncodingTests: XCTestCase {
 
     func testReloadOfUnchangedTextDoesNotPublish() throws {
         let document = MarkdownDocument()
-        document.text = sample
         var updates = 0
         let subscription = document.objectWillChange.sink { updates += 1 }
         defer { subscription.cancel() }
-        try reload(document, from: Data(sample.utf8))
-        XCTAssertEqual(updates, 0)
+        for _ in 1...2 {
+            try reload(document, from: Data(sample.utf8))
+            XCTAssertEqual(document.text, sample)
+            XCTAssertEqual(updates, 1)
+        }
     }
 
     private func encoded(_ encoding: String.Encoding) throws -> Data {

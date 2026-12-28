@@ -17,8 +17,10 @@ final class MarkdownDocument: ReferenceFileDocument {
 
     init() { self.text = "" }
 
-    init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents
+    convenience init(configuration: ReadConfiguration) throws { try self.init(file: configuration.file) }
+
+    init(file: FileWrapper) throws {
+        guard let data = file.regularFileContents
         else { throw CocoaError(.fileReadCorruptFile) }
         self.text = TextDecoder.decode(data)
     }
