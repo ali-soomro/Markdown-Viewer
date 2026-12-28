@@ -25,7 +25,7 @@ final class FrontMatterTests: XCTestCase {
                      "---\nNote: text\n\n---\n\nText\n---",
                      "---\nNote: text\n \n---",
                      "--- \nNote: text\n---",
-                     "\u{FEFF}---\nText\n\n---\nNote: text\n---",
+                     "\u{FEFF}---\ntitle: Hello\n---\n\n---",
                      "---\nText\nNote: text\n---",
                      "---\n# Title: text\nText\n---",
                      "---\n# Comment\n  title: Hello\n---",
