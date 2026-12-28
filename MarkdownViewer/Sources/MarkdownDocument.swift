@@ -2,7 +2,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 final class MarkdownDocument: ReferenceFileDocument {
-    typealias Snapshot = String
+    /// This is a viewer: saving would replace the file with a re-encoded copy of the decoded text. Without snapshots,
+    /// there is nothing to save.
+    typealias Snapshot = Never
 
     static var readableContentTypes: [UTType] {
         var types: [UTType] = [.plainText]
@@ -24,16 +26,26 @@ final class MarkdownDocument: ReferenceFileDocument {
         self.text = str
     }
 
-    func snapshot(contentType: UTType) throws -> String { text }
+    func snapshot(contentType: UTType) throws -> Never { throw CocoaError(.fileWriteNoPermission) }
 
-    func fileWrapper(snapshot: String, configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: Data(snapshot.utf8))
-    }
+    func fileWrapper(snapshot: Never, configuration: WriteConfiguration) throws -> FileWrapper {}
 
     func reload(from url: URL) {
         guard let data = try? Data(contentsOf: url),
               let str = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
         else { return }
         if str != text { text = str }
+    }
+}
+
+/// The document's error is not enough: when Save As replaces a file, AppKit deletes it before it asks the document for the
+/// new contents, and Save can lead to Save As. AppKit offers both to the window before the document, so refuse here.
+extension NSWindow {
+    @objc func saveDocument(_ sender: Any?) {
+        presentError(CocoaError(.fileWriteNoPermission))
+    }
+
+    @objc func saveDocumentAs(_ sender: Any?) {
+        saveDocument(sender)
     }
 }
