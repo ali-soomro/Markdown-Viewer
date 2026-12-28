@@ -128,6 +128,7 @@ final class FileWatcherTests: XCTestCase {
             let stuck = try XCTUnwrap(watcher.watch)
             watcher.steps = FileWatcher.Steps()
             watcher.start(url: file, shown: "before") { seen.append($0) }
+            XCTAssertNil(stuck.shown, "The text can be long, and the first watch may stay for ever")
             try await self.wait { seen == ["one"] }
             guard lock.withLock({ !hasGoneOn }) else { return XCTFail("The first watch should still be stuck at: \(step)") }
             let steps = lock.withLock { taken }
@@ -136,6 +137,7 @@ final class FileWatcherTests: XCTestCase {
             for _ in 1...2 { stuck.checkNow() } // Even if it goes on, nobody hears of it.
             await reportsAreDone()
             XCTAssertEqual(seen, ["one"], step)
+            XCTAssertNil(stuck.shown, step)
             XCTAssertEqual(lock.withLock { taken }, steps, "It should not go on to another step after: \(step)")
             try write("an edit")
             try await self.wait { seen == ["one", "an edit"] }
@@ -412,11 +414,12 @@ final class FileWatcherTests: XCTestCase {
         DispatchQueue(label: "Writer", qos: .userInteractive).async {
             while condition.change({
                 while isBeingOpened && !isOver { condition.wait() }
+                guard !isOver else { return false } // The next try has the same file.
                 handle.write(Data("x".utf8))
                 writes += 1
                 longestPause = max(longestPause, ContinuousClock.now - lastWrite)
                 lastWrite = ContinuousClock.now
-                return !isOver
+                return true
             }) { usleep(10_000) }
         }
         var looksAtReports: [Int] = []
@@ -553,6 +556,15 @@ final class FileWatcherTests: XCTestCase {
             XCTAssertEqual(rename(self.folder.path, aside.path), 0)
         })
         XCTAssertEqual(opened?.version.size, 12, "The version is that of the open file")
+
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try write("one")
+        let replaced = try XCTUnwrap(OpenFile(path: file.path, didOpen: {
+            try? Data("another file".utf8).write(to: self.file, options: .atomic)
+        }))
+        XCTAssertEqual(replaced.version.size, 3)
+        XCTAssertEqual(replaced.read(), Data("one".utf8))
+        XCTAssertEqual(FileVersion(path: file.path)?.size, 12)
     }
 
     func testAReadFileIsClosed() throws {

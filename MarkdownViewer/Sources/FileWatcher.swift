@@ -44,8 +44,10 @@ final class Watch {
     private var isStopped: Bool { timer.isCancelled }
     // Only used on `queue`.
     private var rule = ReloadRule()
-    private var shown: String?
     private var isReporting = false
+    /// Guards `shown`, which `stop` lets go of at once, because a check can be stuck for ever.
+    private let lock = NSLock()
+    private(set) var shown: String?
 
     init(url: URL, shown: String?, steps: FileWatcher.Steps, interval: TimeInterval, onChange: @escaping (String) -> Void) {
         self.url = url
@@ -61,6 +63,7 @@ final class Watch {
     func stop() {
         timer.cancel()
         onChange = nil
+        lock.withLock { shown = nil }
     }
 
     func checkNow() { queue.sync(execute: check) }
@@ -74,10 +77,10 @@ final class Watch {
         guard file.version == version, let data = file.read(), !isStopped else { return }
         let text = steps.decode(data) // here, because it can take long, and so can the comparison
         guard !isStopped else { return }
-        let isNew = shown.map { !steps.isSame(text, $0) } ?? true
+        let isNew = lock.withLock { shown }.map { !steps.isSame(text, $0) } ?? true
         rule.didReload(version, isNew: isNew)
         guard isNew else { return }
-        shown = text
+        lock.withLock { shown = isStopped ? nil : text }
         isReporting = true
         DispatchQueue.main.async { [self] in
             onChange?(text)
