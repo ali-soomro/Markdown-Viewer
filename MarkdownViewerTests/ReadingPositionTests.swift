@@ -324,9 +324,11 @@ final class ReadingPositionTests: XCTestCase {
         try await waitUntilDrawn(page, count: count)
     }
 
-    /// From now on each finished diagram waits in `held` until the test lets it go.
+    /// From now on each finished diagram waits in `held` until the test lets it go. Newer versions of WebKit keep the text
+    /// in place by themselves if only something above it changes, which would hide mistakes.
     private func holdDiagrams(_ page: PageHost) async throws {
         try await page.evaluate("""
+            document.documentElement.style.overflowAnchor = 'none';
             var held = [];
             const draw = mermaid.render;
             mermaid.render = async (...all) => {
