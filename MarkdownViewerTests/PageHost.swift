@@ -8,15 +8,19 @@ private final class HiddenWindow: NSWindow {
     override var occlusionState: NSWindow.OcclusionState { .visible }
 }
 
-/// Hosts the app's real `WebView` without showing a window.
+/// Hosts the app's real `WebView`, alone or inside another view, without showing a window.
 @MainActor
 final class PageHost {
     private let window: NSWindow
-    private let hosting: NSHostingView<WebView>
+    private let hosting: NSHostingView<AnyView>
 
-    init(markdown: String, baseDirectory: URL? = nil, size: NSSize = NSSize(width: 900, height: 700)) {
+    convenience init(markdown: String, baseDirectory: URL? = nil, size: NSSize = NSSize(width: 900, height: 700)) {
+        self.init(WebView(markdown: markdown, baseDirectory: baseDirectory), size: size)
+    }
+
+    init(_ view: some View, size: NSSize = NSSize(width: 900, height: 700)) {
         let frame = NSRect(origin: .zero, size: size)
-        hosting = NSHostingView(rootView: WebView(markdown: markdown, baseDirectory: baseDirectory))
+        hosting = NSHostingView(rootView: AnyView(view))
         hosting.frame = frame
         window = HiddenWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
@@ -25,11 +29,15 @@ final class PageHost {
     }
 
     var webView: WKWebView {
-        get throws { try XCTUnwrap(Self.firstWebView(in: hosting)) }
+        get throws {
+            // SwiftUI may add it later, so this must not record a failure while `wait` still polls.
+            guard let webView = Self.firstWebView(in: hosting) else { throw CocoaError(.coderValueNotFound) }
+            return webView
+        }
     }
 
     func update(markdown: String, baseDirectory: URL? = nil) {
-        hosting.rootView = WebView(markdown: markdown, baseDirectory: baseDirectory)
+        hosting.rootView = AnyView(WebView(markdown: markdown, baseDirectory: baseDirectory))
         hosting.layoutSubtreeIfNeeded()
     }
 
