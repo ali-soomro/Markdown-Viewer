@@ -50,12 +50,47 @@ final class ScriptInjectionTests: XCTestCase {
         let script = Data("window.__ran=1".utf8)
         let server = try await LocalServer(["/x.js": ("text/javascript", script)])
         defer { server.stop() }
-        for (source, reported) in [("http://\(server.host)/x.js", "http://\(server.host)/x.js"),
-                                   ("https://\(server.host)/x.js", "https://\(server.host)/x.js"),
-                                   ("data:text/javascript,window.__ran=1", "data")] {
+        for (source, reported) in [("'http://\(server.host)/x.js'", "http://\(server.host)/x.js"),
+                                   ("'https://\(server.host)/x.js'", "https://\(server.host)/x.js"),
+                                   ("'data:text/javascript,window.__ran=1'", "data"),
+                                   ("URL.createObjectURL(new Blob(['window.__ran=1']))", "blob")] {
             let page = try await PageHost.recordingBlocked()
-            try await page.evaluate("{ const s = document.createElement('script'); s.src = '\(source)'; document.body.append(s); } 0")
+            try await page.evaluate("{ const s = document.createElement('script'); s.src = \(source); document.body.append(s); } 0")
             try await assertScriptBlocked("script-src-elem \(reported)", on: page)
+        }
+        XCTAssertEqual(server.requests, [])
+    }
+
+    func testTextCannotBeEvaluatedAsScript() async throws {
+        let page = try await PageHost.recordingBlocked()
+        try await page.evaluate("try { eval('window.__ran=1') } catch (_) {} 0")
+        try await assertScriptBlocked("script-src eval", on: page)
+    }
+
+    /// Also covers sources that WebKit refuses for other reasons today, such as local files.
+    func testPolicyListsOnlyTheHashesOfTheBundledScripts() async throws {
+        let page = try await PageHost.recordingBlocked()
+        let policy = try await page.evaluate("document.querySelector('meta[http-equiv]').content") as? String
+        let directive = try XCTUnwrap(policy?.components(separatedBy: "; ").first { $0.hasPrefix("script-src ") })
+        let sources = directive.split(separator: " ").dropFirst()
+        XCTAssertEqual(sources.count, 6)
+        XCTAssertEqual(sources.filter { !$0.hasPrefix("'sha256-") }, [])
+    }
+
+    func testPageCannotEmbedPagesOrSendAnything() async throws {
+        let server = try await LocalServer()
+        defer { server.stop() }
+        let address = "http://\(server.host)/"
+        let page = try await PageHost.recordingBlocked()
+        try await page.evaluate("""
+        { const c = document.getElementById('content');
+          c.innerHTML = '<iframe src="\(address)"></iframe><object data="\(address)"></object><base href="\(address)"><form action="\(address)"></form>';
+          c.querySelector('form').submit();
+          fetch('\(address)').catch(() => {}); } 0
+        """)
+        for directive in ["frame-src", "object-src", "base-uri", "form-action", "connect-src"] {
+            // For frames only the start of the address is reported.
+            try await page.wait(until: "window.__blocked.some(b => b.startsWith('\(directive) http://\(server.host)'))")
         }
         XCTAssertEqual(server.requests, [])
     }
@@ -93,6 +128,37 @@ final class ScriptInjectionTests: XCTestCase {
         try await forEachDestination { page, destination in
             try await page.evaluate("location.href = '\(destination)'; 0")
         }
+    }
+
+    func testNoKindOfAddressReplacesThePage() async throws {
+        for address in ["http://127.0.0.1/", "https://127.0.0.1/", "data:text/html,elsewhere", "file:///", "blob:null/x"] {
+            let page = try await PageHost.recordingBlocked()
+            let navigations = try NavigationRecorder(page)
+            try page.webView.load(URLRequest(url: try XCTUnwrap(URL(string: address))))
+            try await navigations.assertRefused(address, on: page)
+        }
+    }
+
+    func testReloadIsRefused() async throws {
+        let page = try await PageHost.recordingBlocked()
+        let navigations = try NavigationRecorder(page)
+        let address = try XCTUnwrap(try page.webView.url?.absoluteString)
+        try page.webView.reload()
+        try await navigations.assertRefused(address, on: page)
+    }
+
+    /// The policy does not stop a frame that brings its own text along.
+    func testFrameInADiagramIsRefused() async throws {
+        let page = try await PageHost.recordingBlocked()
+        let navigations = try NavigationRecorder(page)
+        page.update(markdown: """
+        ```mermaid
+        sequenceDiagram
+            participant A as Alice<iframe srcdoc="x"></iframe> $$x$$
+            A->>A: hello
+        ```
+        """)
+        try await navigations.assertRefused("about:srcdoc", on: page)
     }
 
     func testDiagramsAndHighlightingStillWork() async throws {

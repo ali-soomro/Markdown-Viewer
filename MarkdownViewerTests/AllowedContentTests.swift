@@ -42,8 +42,10 @@ final class AllowedContentTests: XCTestCase {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Monaco.ttf"))
         let server = try await LocalServer(["/a.ttf": ("font/ttf", font)])
         defer { server.stop() }
-        let page = PageHost(markdown: fontDiagram("http://\(server.host)/a.ttf"))
-        try await page.wait(until: "[...document.fonts].some(f => f.family === 'Custom' && f.status === 'loaded')")
+        for address in ["http://\(server.host)/a.ttf", "data:font/ttf;base64,\(font.base64EncodedString())"] {
+            let page = PageHost(markdown: fontDiagram(address))
+            try await page.wait(until: "[...document.fonts].some(f => f.family === 'Custom' && f.status === 'loaded')")
+        }
     }
 
     func testSecureStylesheetsAndFontsInDiagramsAreRequested() async throws {
@@ -52,14 +54,16 @@ final class AllowedContentTests: XCTestCase {
     }
 
     func testMediaInDiagramsIsRequested() async throws {
-        for scheme in ["http", "https"] {
-            try await assertRequested("""
-            ```mermaid
-            graph TD
-                A["<video src='\(scheme)://HOST/a.mp4' controls></video>"] --> B
-            ```
-            """)
-        }
+        for scheme in ["http", "https"] { try await assertRequested(videoDiagram("\(scheme)://HOST/a.mp4")) }
+    }
+
+    func testEmbeddedMediaInADiagramIsNotBlocked() async throws {
+        let page = try await PageHost.recordingBlocked()
+        page.update(markdown: videoDiagram("data:video/mp4,broken"))
+        try await page.wait(until: "(v => v && v.networkState === v.NETWORK_NO_SOURCE)(document.querySelector('#content .mermaid video'))")
+        try await page.settle()
+        let blocked = try await page.blocked
+        XCTAssertEqual(blocked, [])
     }
 
     /// `@import` only works at the start of a stylesheet, where Mermaid never puts `themeCSS`, so this uses a label.
@@ -69,6 +73,15 @@ final class AllowedContentTests: XCTestCase {
         sequenceDiagram
             participant A as Alice<style>@import "\(address)"</style> $$x$$
             A->>A: hello
+        ```
+        """
+    }
+
+    private func videoDiagram(_ address: String) -> String {
+        """
+        ```mermaid
+        graph TD
+            A["<video src='\(address)' controls></video>"] --> B
         ```
         """
     }
