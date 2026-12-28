@@ -176,7 +176,8 @@ private final class PageView: WKWebView {
         super.viewDidMoveToWindow()
         keyboard = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
             DispatchQueue.main.async { // Something else may be about to get it.
-                guard let self, let window = self.window, window.firstResponder === window else { return }
+                guard let self, let window = self.window, window.firstResponder === window,
+                      (self.navigationDelegate as? WebView.Coordinator)?.isRetired != true else { return }
                 window.makeFirstResponder(self)
             }
         }

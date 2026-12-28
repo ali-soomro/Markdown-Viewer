@@ -44,6 +44,12 @@ final class PageRecoveryTests: XCTestCase {
         for (text, folder) in [("before", new), ("after", old), ("later", old), ("again", new)] {
             update(page, to: text, in: folder)
             try await waitUntilShown(text, from: folder, on: page)
+            let workspace = RecordingWorkspace(), file = folder.appendingPathComponent("other.md")
+            try Data().write(to: file)
+            try page.coordinator.workspace = workspace
+            try await page.evaluate("document.querySelector('#content a').click()")
+            for _ in 0..<1500 where workspace.requests.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+            XCTAssertEqual(workspace.requests, ["open \(file.absoluteString) in \(Bundle.main.bundlePath)"])
         }
     }
 
@@ -191,7 +197,7 @@ final class PageRecoveryTests: XCTestCase {
     }
 
     /// SwiftUI makes the new page before it lets go of the old one.
-    func testOnlyTheNewestPageAsksForANewOneAndFollowsLinks() async throws {
+    func testOnlyTheNewestPageDoesAnything() async throws {
         var coordinators: [WebView.Coordinator] = []
         func pages(_ count: Int) -> some View {
             VStack {
@@ -206,6 +212,14 @@ final class PageRecoveryTests: XCTestCase {
         let host = PageHost(pages(1))
         host.update(pages(2))
         for _ in 0..<1500 where coordinators.count < 2 || coordinators.last?.webView?.window == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(coordinators.count, 2)
+        // Both pages are told that nothing has the keyboard, the old one first.
+        let newView = try XCTUnwrap(coordinators.last?.webView), window = try XCTUnwrap(newView.window)
+        for _ in 1...3 {
+            XCTAssertTrue(window.makeFirstResponder(nil))
+            for _ in 0..<500 where window.firstResponder === window { try await Task.sleep(nanoseconds: 20_000_000) }
+            XCTAssertIdentical(window.firstResponder, newView)
+        }
         for (coordinator, pages) in zip(coordinators, [0, 1]) {
             coordinator.webViewWebContentProcessDidTerminate(try XCTUnwrap(coordinator.webView))
             XCTAssertEqual(recovery.pages, pages)
@@ -337,7 +351,9 @@ final class PageRecoveryTests: XCTestCase {
     private func assertThatAnArrowKeyScrolls(_ page: PageHost, line: UInt = #line) async throws {
         let window = try XCTUnwrap(try page.webView.window)
         for _ in 0..<500 where try window.firstResponder !== page.webView { try await Task.sleep(nanoseconds: 20_000_000) }
-        try await page.evaluate("document.body.style.height = '5000px'; 0")
+        XCTAssertIdentical(window.firstResponder, try page.webView, line: line)
+        try await page.evaluate("document.body.style.height = '5000px'; scrollTo(0, 0); 0")
+        try await page.wait(until: "scrollY === 0", timeout: 30, line: line)
         let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
         for _ in 0..<50 { // The page may not be ready for the first ones.
             for type in [NSEvent.EventType.keyDown, .keyUp] {
