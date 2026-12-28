@@ -167,7 +167,7 @@
   let endlessDiagramsRefused = null;
   let diagramCount = 0; // over all renders, because one can start before the last one is done
   async function renderMermaid(root) {
-    if (!window.mermaid) return;
+    if (!window.mermaid) return keepInPlace(null);
     if (!mermaidInitialized) ensureMermaid();
     const blocks = root.querySelectorAll('pre.mermaid-src');
     for (const block of blocks) {
@@ -219,7 +219,7 @@
     const isAtTop = y <= 0, isAtEnd = !isAtTop && y >= max - 1;
     // While diagrams are drawn, their short source can leave the block above the window, and the window at an end of the
     // page, only for now.
-    const isWaiting = reading?.block && reading.y === y && (reading.top < 0 || y >= max - 1);
+    const isWaiting = reading?.block && reading.y === y && (reading.top < 0 || isAtEnd || max <= 0);
     const share = isAtTop ? 0 : isAtEnd ? 1 : y / max;
     const oldBlocks = currentBlocks(), oldTexts = blockTexts;
     const visible = oldBlocks.map((block, index) => ({ index, rect: placeOf(block) }))
@@ -249,13 +249,13 @@
   }
 
   // The HTML of a block without what is not its own: the number in the id of a repeated heading, which changes with the
-  // headings above it, and the lists in an item, whose items are blocks too. Only headings have ids. Lists and tables are
-  // no blocks, so each item tells the kind of its list, and the first one that a list begins there.
+  // headings above it, and the lists directly in an item, whose items are blocks too. Only headings have ids. Lists and
+  // tables are no blocks, so each item tells the kind of its list, and the first one that a list begins there.
   function textToCompare(block) {
     const copy = block.cloneNode(true);
     for (const heading of [copy, ...copy.querySelectorAll('[id]')]) heading.removeAttribute('id');
     if (!block.matches('li')) return copy.outerHTML;
-    copy.querySelectorAll('ul, ol').forEach(list => list.replaceWith('\0')); // Markdown never has this character.
+    copy.querySelectorAll(':scope > :is(ul, ol)').forEach(list => list.replaceWith('\0')); // Markdown never has this character.
     const text = copy.innerHTML.replaceAll('\0\n', '').replace(/\n$/, ''); // without the line breaks around the lists
     return [block.parentElement.tagName, !block.previousElementSibling, text].join();
   }
@@ -286,11 +286,6 @@
     window.scrollTo(window.scrollX, Math.round(y));
     reading.y = window.scrollY;
   }
-
-  // While Mermaid draws, the page can be longer for a moment, so the reader may be back at the same place later.
-  window.addEventListener('scroll', () => {
-    if (reading && reading.y !== window.scrollY) keepInPlace(null);
-  });
 
   // The page has the address of the document's folder, so WebKit would follow a link such as "#setup" to that folder.
   document.addEventListener('click', event => {
