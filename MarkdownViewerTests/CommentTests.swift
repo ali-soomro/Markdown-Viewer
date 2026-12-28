@@ -1,71 +1,98 @@
 import XCTest
 
-/// HTML comments are hidden, but other HTML is still shown as text.
+/// Raw HTML is shown as text, but comments in the usual places are hidden.
 @MainActor
 final class CommentTests: XCTestCase {
-    func testCompleteCommentsAreHidden() async throws {
-        let shown = try await blocks(in: """
-            # Title <!-- omit in toc -->
+    func testCommentsOnLinesOfTheirOwnAreHidden() async throws {
+        for comment in ["<!-- a -->", "<!---->", "<!-->", "  <!-- a -->  ", "<!-- `a` [b](c) <b> -- <!-- d -->", "<!--\n# a\n\n- b\n\n```\n-->"] {
+            for (before, after) in [("text", "more"), ("text\n", "\nmore")] {
+                let html = try await render("\(before)\n\(comment)\n\(after)")
+                XCTAssertEqual(html, "<p>text</p>\n<p>more</p>", comment)
+            }
+        }
+        let afterItem = try await render("- text\n<!-- a\nb -->\n\nmore")
+        XCTAssertEqual(afterItem, "<ul>\n<li>text</li>\n</ul>\n<p>more</p>")
+        let inBlocks = try await render("> <!--\n> a\n> -->\n\n- b\n  <!-- c -->\n- d")
+        XCTAssertEqual(inBlocks, "<blockquote></blockquote>\n<ul>\n<li>b</li>\n<li>d</li>\n</ul>")
+    }
 
-            Before <!-- one --> between <!-- two
-            lines --> after<!--> and <!-- a -- b ---> <!-- *all* `kinds` [of](text) <!-- -->
+    func testCommentsAtTheEndOfATextAreHidden() async throws {
+        let html = try await render("""
+            ## Title  <!-- omit in toc -->
 
-            <!-- alone --><!-- next -->
+            Some `code` and
+            text <!-- a, b: "c" -->
 
-            - item <!-- note -->
+            - item <!-- d -->
 
-            | <!-- cell --> a |
-            |---|
+            | cell <!-- e --> | <!-- f --> |
+            |---|---|
             """)
-        XCTAssertEqual(shown, ["H1:Title", "P:Before between after and", "P:", "LI:item", "TH:a"])
-    }
-
-    func testOtherTextStays() async throws {
-        let shown = try await blocks(in: """
-            `<!-- code -->` \\<!-- escaped --> <b>tag</b> <!-- unfinished
-
-            Next -->
-
-            ```
-            <!-- code block -->
-            ```
+        XCTAssertEqual(html, """
+            <h2 id="title" tabindex="-1">Title</h2>
+            <p>Some <code>code</code> and
+            text</p>
+            <ul>
+            <li>item</li>
+            </ul>
+            <table>
+            <thead>
+            <tr>
+            <th>cell</th>
+            <th></th>
+            </tr>
+            </thead>
+            </table>
             """)
-        XCTAssertEqual(shown, ["P:<!-- code --> <!-- escaped --> <b>tag</b> <!-- unfinished", "P:Next -->", "PRE:<!-- code block -->"])
     }
 
-    /// Two spaces at the end of a line would start a new line.
-    func testSpacesOnBothSidesAreNotALineBreak() async throws {
-        let html = try await paragraph("one <!-- a --> \ntwo")
-        XCTAssertEqual(html, "one \ntwo")
-    }
-
-    /// Comments are removed from the finished text, so they change nothing else. If a part of one was read as something
-    /// else, all comments stay, because it is not clear any more what belongs to them.
-    func testLinksAndImagesAreReadAsBefore() async throws {
-        for (markdown, expected) in [("http://a.com/(<!--b-->) <!-- c -->", #"<a href="http://a.com/(%3C!--b--%3E)">http://a.com/(<!--b-->)</a>"#),
-                                     ("[a <!-- b -->](c.md) <!-- d --> e", #"<a href="c.md">a <!-- b --></a>  e"#),
-                                     ("![a <!-- b](c.png) d --> e", #"<img src="c.png" alt="a <!-- b"> d --> e"#),
-                                     ("a <!-- b *c --> d* e <!-- f --> g", "a <!-- b <em>c --> d</em> e  g"),
-                                     ("a <!-- b `c --> d` e <!-- f --> g", "a <!-- b <code>c --> d</code> e <!-- f --> g"),
-                                     (#"a <!-- b \--> c <!-- d --> e"#, "a <!-- b --> c <!-- d --> e")] {
-            let html = try await paragraph(markdown)?.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
-            XCTAssertEqual(html, expected, markdown)
+    func testOtherCommentsStayAsText() async throws {
+        for text in ["a <!-- b --> c", "<!-- a --> b", "<!-- a\n\nb", "<!-- a\nb --> c", "a <!-- b\nc -->", "a<!-- b -->",
+                     "a \\<!-- b -->", "a <!-- b --\\>", "`a <!-- b` -->", "[a <!-- b](c) -->", "<https://a.b/ <!-- c> -->",
+                     "    <!-- a -->", "```\n<!-- a -->\n```", "- <!-- a\n\nb -->"] {
+            let html = try await render(text)
+            // Without the "!", these are no comments, but otherwise read in the same way.
+            let similar = try await render(text.replacingOccurrences(of: "<!--", with: "<?--"))
+            XCTAssertEqual(html, similar?.replacingOccurrences(of: "&lt;?--", with: "&lt;!--"), text)
+            XCTAssertTrue(html?.contains("&lt;!--") == true, html ?? "nil")
         }
     }
 
-    private func paragraph(_ markdown: String) async throws -> String? {
-        let page = PageHost(markdown: markdown)
-        try await page.wait(until: "document.querySelector('#content p')")
-        return try await page.evaluate("document.querySelector('#content p').innerHTML.trimEnd()") as? String
+    /// Counts the characters that are looked at, because a slow computer must not fail the test.
+    func testManyUnfinishedCommentsAreFast() async throws {
+        for (line, end) in [("<!-- a\n\n", ""), ("<!-- a\n\n", "--> b"), ("<!-- ", ""), ("> <!-- a\n", "\n-->")] {
+            let looked = try await evaluate("""
+                { const original = String.prototype.indexOf; let looked = 0;
+                  String.prototype.indexOf = function (text, from = 0) {
+                    const at = original.call(this, text, from);
+                    if (text === '-->') looked += (at < 0 ? this.length : at) - from;
+                    return at;
+                  };
+                  const text = \(try json(line)).repeat(1000) + \(try json(end));
+                  window.render(text);
+                  String.prototype.indexOf = original;
+                  looked / text.length; }
+                """) as? Double
+            XCTAssertLessThan(try XCTUnwrap(looked), 10, line)
+        }
     }
 
-    /// The kind and text of each block.
-    private func blocks(in markdown: String) async throws -> [String]? {
-        let page = PageHost(markdown: markdown)
-        try await page.wait(until: "document.querySelector('#content > *')")
-        return try await page.evaluate("""
-            Array.from(document.querySelectorAll('#content :is(h1, p, li, th, pre)'))
-              .map(block => block.tagName + ':' + block.textContent.trim().replace(/\\s+/g, ' '))
-            """) as? [String]
+    private var page: PageHost?
+
+    private func render(_ markdown: String) async throws -> String? {
+        try await evaluate("window.render(\(try json(markdown))); document.getElementById('content').innerHTML.trim()") as? String
+    }
+
+    /// Renders and reads in one step, so that nothing can change the page in between.
+    private func evaluate(_ script: String) async throws -> Any? {
+        if page == nil {
+            page = PageHost(markdown: "ready")
+            try await page?.wait(until: "document.readyState === 'complete' && document.querySelector('#content p')", timeout: 30)
+        }
+        return try await page?.evaluate(script)
+    }
+
+    private func json(_ text: String) throws -> String {
+        String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
     }
 }

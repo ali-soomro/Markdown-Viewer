@@ -56,42 +56,39 @@
     return found;
   });
 
-  // Raw HTML stays off, so markdown-it shows comments as text. This removes them from the finished text, after links,
-  // emphasis and code were found, and so cannot change how anything else is read.
-  md.core.ruler.after('linkify', 'comments', state => {
+  // Raw HTML stays off, so markdown-it shows comments as text. Hide them in the two usual places: on lines of their own,
+  // where they can contain anything, and at the end of a text, if nothing in them could belong to a link or code.
+  md.block.ruler.at('html_block', hideCommentLines, { alt: ['paragraph', 'reference', 'blockquote'] });
+  md.core.ruler.before('inline', 'comment_at_end', state => {
     for (const block of state.tokens) {
-      if (block.type === 'inline' && block.content.includes('<!--')) block.children = withoutComments(block, state.Token);
+      if (block.type === 'inline' && block.content.endsWith('-->')) {
+        block.content = block.content.replace(/(?:^|\s)<!--[^<>`\\[\]()\n]*-->$/, '').trimEnd();
+      }
     }
   });
 
-  function withoutComments(block, Token) {
-    const marks = /(<!--(?:-?>)?|-->)/; // "<!-->" and "<!--->" are complete comments
-    const kept = [];
-    let start = null; // where in `kept` a comment begins that has no end yet
-    let marksInText = 0;
-    for (const token of block.children) {
-      const parts = token.type === 'text' ? token.content.split(marks) : [''];
-      marksInText += (parts.length - 1) / 2;
-      if (token.type !== 'text' || token.level > 0) {
-        // A comment that began outside a link or emphasis but ends inside it stays.
-        if (parts.some(part => part.endsWith('-->'))) start = null;
-        kept.push(token);
-        continue;
-      }
-      for (const part of parts) {
-        if (part.endsWith('-->') && (start !== null || part !== '-->')) {
-          if (start !== null) kept.length = start;
-          start = null;
-          continue;
-        }
-        if (part === '<!--') start ??= kept.length;
-        const text = new Token('text', '', 0);
-        text.content = part;
-        kept.push(text);
-      }
+  function hideCommentLines(state, startLine, endLine, silent) {
+    const start = state.bMarks[startLine] + state.tShift[startLine];
+    if (state.sCount[startLine] - state.blkIndent >= 4 || !state.src.startsWith('<!--', start)) return false;
+    // "<!-->" is a complete comment. Keeping the end that was found last keeps many unfinished comments fast.
+    const from = start + 2;
+    let end = state.commentEnd;
+    if (!end || from < end.from || from > end.at) {
+      const at = state.src.indexOf('-->', from);
+      const restOfLine = /[ \t]*(?:\n|$)/y;
+      restOfLine.lastIndex = at + 3;
+      end = state.commentEnd = { from, at: at < 0 ? Infinity : at, isLast: restOfLine.test(state.src) };
     }
-    // If code, an address or an escape has taken one of the marks, it is not clear any more which belong together.
-    return marksInText === (block.content.split(marks).length - 1) / 2 ? kept : block.children;
+    if (end.at > state.eMarks[endLine - 1] || !end.isLast) return false;
+    // Markdown also asks while it reads the list item above. A comment further left is then not a part of that item.
+    const indent = state.sCount[startLine] < state.blkIndent ? 0 : state.blkIndent;
+    let line = startLine;
+    while (state.eMarks[line] < end.at) {
+      line++;
+      if (state.sCount[line] < indent && !state.isEmpty(line)) return false; // the list item or quote ends first
+    }
+    if (!silent) state.line = line + 1;
+    return true;
   }
 
   function escapeHtml(s) {
