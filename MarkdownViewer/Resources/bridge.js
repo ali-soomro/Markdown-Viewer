@@ -270,7 +270,8 @@
       else if (isInList) continue;
       else if (token.hidden) text += token.nesting < 0 ? '\n' : ''; // a paragraph without <p>
       else if (token.type === 'fence') { // without the colors, which would take time
-        text += JSON.stringify([md.utils.unescapeAll(token.info).trim().split(/\s/)[0], token.content]);
+        const language = md.utils.unescapeAll(token.info).trim().split(/\s/)[0];
+        text += JSON.stringify([language === 'mermaid' || hljs.getLanguage(language) ? language : '', token.content]);
       }
       else if (token.type === 'heading_open') text += '<' + token.tag + '>';
       else text += md.renderer.render([token], md.options, {});

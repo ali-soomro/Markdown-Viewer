@@ -17,8 +17,10 @@
     /* The highlight themes make the code a box with padding and scrolling, but the <pre> already is one. */
     .markdown-body pre code.hljs { display: inline; padding: 0; }
     .mermaid { background: transparent; text-align: center; margin: 16px 0; }
-    /* Mermaid draws here first, and maybe waits for a picture. That should not make the page longer. */
-    body > div[id^="dmermaid-"] { height: 0; overflow: hidden; }
+    /* Mermaid draws here first, and maybe waits for a picture, which may only load if it is in the window. So this has its
+       place in the window, but does not make the page longer. It is as wide as the document. */
+    body > div[id^="dmermaid-"] { position: fixed; top: 0; left: 0; width: calc(min(100%, 1012px) - 88px); opacity: 0; pointer-events: none; }
+    @media (max-width: 767px) { body > div[id^="dmermaid-"] { width: calc(100% - 32px); } }
     /* The parser points at the mistake with a "---^" line, which counts a tab as one character. */
     .markdown-body .mermaid-error:not(svg *) { color: var(--fgColor-danger); text-align: left; tab-size: 1; }
   </style>

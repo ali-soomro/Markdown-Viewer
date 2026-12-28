@@ -74,13 +74,14 @@ final class ReadingPositionTests: XCTestCase {
         }
         func lined(_ list: String) -> String { Self.above + items("- Same\n  End", 29) + "- Same\n" + list + "  End\n" + items("- Same\n  End", 30) + "\n" + Self.below }
         func noted(_ note: String) -> String { // Nothing else fits into the window.
-            Self.above + items("- Same", 29) + "- ```js title=\(note)\n" + items("  code()", 100) + "  ```\n\n" + Self.text(note, 1...60)
+            Self.above + items("- Same", 29) + "- ```\(note)\n" + items("  code()", 100) + "  ```\n\n" + Self.text(note, 1...60)
         }
         for (name, old, new, selector, index) in [
             ("added to a nested numbered list", nested[0], nested[0] + items("   1. Added", 25), "li li", 50),
             ("added to a nested bulleted list", nested[1], nested[1] + items("   - Added", 25), "li li", 50),
             ("first inner list", bullets + Self.below, Self.above + items("- Same", 50) + items("  - Added", 25) + items("- Same", 50) + "\n" + Self.below, "li", 49),
-            ("notes for a program after the language of code", noted("old"), Self.added + noted("new"), "li", 29),
+            ("notes for a program after the language of code", noted("js title=old"), Self.added + noted("js title=new"), "li", 29),
+            ("another unknown language of code", noted("one"), Self.added + noted("two"), "li", 29),
             ("list between two lines", lined(""), lined("  - # Added\n"), "li", 29),
             ("list before code", coded(""), coded("  - Added\n"), "li", 29),
             ("list before a quote", coded("", "  > Quote"), coded("  - Added\n", "  > Quote"), "li", 29),
@@ -543,25 +544,45 @@ final class ReadingPositionTests: XCTestCase {
         }
     }
 
-    /// Mermaid draws at the end of the page, and waits there for pictures in the diagram.
+    /// Mermaid draws outside the document and waits there for pictures in the diagram. Some only load if they are visible.
+    /// The width counts for some diagrams.
     func testThePageDoesNotGetLongerWhileMermaidDraws() async throws {
         let page = try await openPage()
-        let heights = try await page.webView.callAsyncJavaScript("""
-            Object.defineProperty(HTMLImageElement.prototype, 'complete', { get: () => false });
-            render(text);
-            const height = document.documentElement.scrollHeight, heights = [], end = performance.now() + 60000;
-            while (!document.querySelector('#content .mermaid') && performance.now() < end) {
-              for (const picture of document.querySelectorAll('body > div[id^="dmermaid-"] img')) {
-                heights.push(document.documentElement.scrollHeight - height);
-                picture.dispatchEvent(new Event('load')); // Without an address it would never come.
-              }
-              await new Promise(go => setTimeout(go));
-            }
-            return heights;
-            """, arguments: ["text": Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"<img alt='Picture'>\"] -->")], contentWorld: .page) as? [Double] ?? []
-        XCTAssertFalse(heights.isEmpty, "Mermaid should wait for the picture")
-        XCTAssertEqual(heights.filter { $0 != 0 }, [])
-        try await waitUntilDrawn(page, count: 1)
+        let markdown = Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"<img alt='Picture'>\"] -->")
+        for width in [900, 700, 1400] {
+            try page.webView.window?.setContentSize(NSSize(width: width, height: 700))
+            try await waitForFrames(page)
+            let seen = try await page.webView.callAsyncJavaScript("""
+                Object.defineProperty(HTMLImageElement.prototype, 'complete', { get: () => false, configurable: true });
+                render(text);
+                const content = document.getElementById('content'), height = document.documentElement.scrollHeight, seen = [];
+                const end = performance.now() + 60000;
+                while (!document.querySelector('#content .mermaid') && performance.now() < end) {
+                  const drawing = document.querySelector('body > div[id^="dmermaid-"]');
+                  for (const picture of drawing?.querySelectorAll('img') ?? []) {
+                    const { top, bottom } = picture.getBoundingClientRect();
+                    seen.push(document.documentElement.scrollHeight - height, drawing.clientWidth - content.clientWidth,
+                              top >= 0 && bottom <= innerHeight && getComputedStyle(drawing).overflow === 'visible' ? 0 : 1);
+                    picture.dispatchEvent(new Event('load')); // Without an address it would never come.
+                  }
+                  await new Promise(go => setTimeout(go));
+                }
+                return [innerWidth, ...seen];
+                """, arguments: ["text": markdown], contentWorld: .page) as? [Double] ?? []
+            XCTAssertEqual(seen.first, Double(width))
+            XCTAssertGreaterThan(seen.count, 1, "Mermaid should wait for the picture")
+            XCTAssertEqual(seen.dropFirst().filter { $0 != 0 }, [], "\(width)")
+            try await waitUntilDrawn(page, count: 1)
+        }
+    }
+
+    func testAPictureThatOnlyLoadsWhenItIsVisibleDoesNotHoldUpADiagram() async throws {
+        let page = try await openPage()
+        let picture = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'/%3E".replacingOccurrences(of: "'", with: "%27")
+        let old = Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"Text<br><img loading='lazy' src='\(picture)' width='32' height='32'>\"] -->")
+        try await openDrawn(page, old, count: 1)
+        let width = try await page.evaluate("document.querySelector('#content .mermaid img').naturalWidth") as? Int
+        XCTAssertEqual(width, 32)
     }
 
     /// The first save removes so much that the page is at its top, although it is only one point higher than the window.
