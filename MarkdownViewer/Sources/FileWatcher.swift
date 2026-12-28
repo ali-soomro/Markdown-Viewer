@@ -6,13 +6,15 @@ import Foundation
 /// It looks at the path four times a second instead of keeping the file open, so replacing the file, or a folder above
 /// it, needs no special care.
 final class FileWatcher: ObservableObject {
+    /// Tests replace this to change the file at a certain moment.
+    var openFile = OpenFile.init(path:)
     private var watch: Watch?
 
     deinit { stop() }
 
     func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping (Data) -> Void) {
         stop()
-        watch = Watch(url: url, interval: interval, onChange: onChange)
+        watch = Watch(url: url, openFile: openFile, interval: interval, onChange: onChange)
     }
 
     func stop() {
@@ -27,6 +29,7 @@ final class FileWatcher: ObservableObject {
 /// One run of the watcher, from start to stop.
 private final class Watch {
     private let url: URL
+    private let openFile: (String) -> OpenFile?
     private var onChange: ((Data) -> Void)?
     /// Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
     private let queue = DispatchQueue(label: "FileWatcher")
@@ -35,8 +38,9 @@ private final class Watch {
     private var rule = ReloadRule()
     private var isReporting = false
 
-    init(url: URL, interval: TimeInterval, onChange: @escaping (Data) -> Void) {
+    init(url: URL, openFile: @escaping (String) -> OpenFile?, interval: TimeInterval, onChange: @escaping (Data) -> Void) {
         self.url = url
+        self.openFile = openFile
         self.onChange = onChange
         timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + interval, repeating: interval)
@@ -54,9 +58,9 @@ private final class Watch {
     private func check() {
         guard !isReporting else { return }
         let version = FileVersion(path: url.path)
-        // If it is another file by now, or cannot be read, the next check decides again.
-        guard rule.shouldReload(version), let file = OpenFile(path: url.path), file.version == version,
-              let data = file.read() else { return }
+        // If it is another file or empty by now, or cannot be read, the next check decides again.
+        guard rule.shouldReload(version), let file = openFile(url.path), file.version == version,
+              let data = file.read(), data.isEmpty == file.version.isEmpty else { return }
         rule.didReload(version)
         isReporting = true
         DispatchQueue.main.async { [self] in

@@ -63,7 +63,7 @@ final class FileWatcherTests: XCTestCase {
         await check(watcher, times: 2)
         XCTAssertEqual([first, second], [0, 1])
 
-        try write("two")
+        try write("three")
         for _ in 1...2 { watcher.check() }
         watcher.stop()
         await reportsAreDone()
@@ -84,17 +84,38 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(reports, 2, "The file has changed since the first report was due")
     }
 
-    func testAFileThatCannotBeReadIsTriedAgain() async throws {
+    func testAFileThatCannotBeOpenedIsTriedAgain() async throws {
         let watcher = FileWatcher()
-        var reports = 0
-        watcher.start(url: file, interval: 3600) { _ in reports += 1 }
-        let files = FileManager.default
-        try files.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
-        await check(watcher, times: 5)
-        XCTAssertEqual(reports, 0)
-        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        var seen: [String] = [], attempts = 0
+        watcher.openFile = { path in
+            attempts += 1
+            return attempts > 1 ? OpenFile(path: path) : nil
+        }
+        watcher.start(url: file, interval: 3600) { seen.append(String(decoding: $0, as: UTF8.self)) }
         await check(watcher, times: 2)
-        XCTAssertEqual(reports, 1)
+        XCTAssertEqual(seen, [])
+        await check(watcher, times: 1)
+        XCTAssertEqual(seen, ["one"])
+    }
+
+    func testAFileThatChangesJustBeforeOrAfterItIsOpenedHasToSettleFirst() async throws {
+        for text in ["", "three"] {
+            try write("one")
+            let watcher = FileWatcher()
+            var seen: [String] = [], isFirst = true
+            watcher.openFile = { path in
+                defer { isFirst = false }
+                // Emptied after it was opened, or another file before that.
+                let opened = text.isEmpty ? OpenFile(path: path) : nil
+                if isFirst { try? Data(text.utf8).write(to: self.file, options: text.isEmpty ? [] : .atomic) }
+                return opened ?? OpenFile(path: path)
+            }
+            watcher.start(url: file, interval: 3600) { seen.append(String(decoding: $0, as: UTF8.self)) }
+            await check(watcher, times: 2)
+            XCTAssertEqual(seen, [], "'\(text)' was shown at once")
+            await check(watcher, times: text.isEmpty ? 9 : 2)
+            XCTAssertEqual(seen, [text])
+        }
     }
 
     func testAnOpenFileStaysTheSameWhateverHappensAtItsPath() throws {
