@@ -256,9 +256,17 @@
     for (const heading of [copy, ...copy.querySelectorAll('[id]')]) heading.removeAttribute('id');
     if (!block.matches('li')) return copy.outerHTML;
     copy.querySelectorAll(':scope > :is(ul, ol)').forEach(list => list.remove());
-    // The line breaks around blocks depend on the lists.
-    const text = copy.innerHTML.replace(/\n*(^|$|<\/?(p|pre|blockquote|hr|h[1-6]|table|div)\b[^>]*>)\n*/g, '$1');
-    return [block.parentElement.tagName, !block.previousElementSibling, text].join();
+    // The line breaks next to other blocks depend on the lists, but are not shown.
+    const isBlock = node => !node || /^(P|PRE|BLOCKQUOTE|HR|H[1-6]|TABLE|DIV)$/.test(node.nodeName);
+    copy.normalize();
+    for (const node of copy.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      let start = 0, end = node.data.length;
+      if (isBlock(node.previousSibling)) while (start < end && node.data[start] === '\n') start++;
+      if (isBlock(node.nextSibling)) while (start < end && node.data[end - 1] === '\n') end--;
+      node.data = node.data.slice(start, end);
+    }
+    return [block.parentElement.tagName, !block.previousElementSibling, copy.innerHTML].join();
   }
 
   // Finds the new index of an old block. The end of the document comes first, because all text after a block that is

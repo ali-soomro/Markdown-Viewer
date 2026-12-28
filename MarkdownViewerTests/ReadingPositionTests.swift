@@ -108,12 +108,25 @@ final class ReadingPositionTests: XCTestCase {
             ("line break", "One\nTwo\n\n", "One  \nTwo\n\n"),
             ("heading level", "###### Title\n\n", "# Title\n\n"),
             ("a space at the end", "- Item&#x202f;\n\n", "- Item\n\nNew.\n\n"),
-            ("not the first item any more", "- Item\n\n", "- Added\n- first Item\n- true,Item\n- More\n\n"),
+            ("not the first item any more", "- Item\n\n", "- Added\n- Item\n- More\n\n"),
+            ("text like the mark of the first item", "- Item\n\n", "- Added\n- first Item\n- true,Item\n- More\n\n"),
+            ("line breaks in code", "- ```\n  One\n\n  Two\n  ```\n\n", "- ```\n  One\n\n\n\n  Two\n  ```\n\n"),
+            ("line breaks at the start of code", "- ```\n  One\n  ```\n\n", "- ```\n\n\n  One\n  ```\n\n"),
+            ("line breaks at the start of a diagram", "- ```mermaid\n  One\n  ```\n\n", "- ```mermaid\n\n\n  One\n  ```\n\n"),
             ("copied", "Once.\n\n", "New.\n\nOnce.\n\nNew.\n\nOnce.\n\nNew.\n\n"),
         ] {
             let moved = try await reload(page, from: Self.above + old + "Read this.\n\n" + Self.below,
                                          to: Self.above + new + "Read this.\n\n" + Self.below, reading: "Read this.", at: 40)
             XCTAssertLessThan(moved, 1.5, name)
+        }
+    }
+
+    func testManyLineBreaksInAnItemAreNoProblem() async throws {
+        let page = try await openPage()
+        let breaks = String(repeating: "\n", count: 200_000), entities = String(repeating: "&#10;", count: 200_000)
+        for item in ["- ```\n  One\(breaks)  Two\n  ```\n", "- One\(entities)Two\n"] {
+            let time = try await page.evaluate("var start = performance.now(); render(\(quoted(item))); performance.now() - start") as? Double
+            XCTAssertLessThan(time ?? .infinity, 20_000) // It took more than a minute when each line break looked at all others.
         }
     }
 
@@ -522,8 +535,8 @@ final class ReadingPositionTests: XCTestCase {
         let heights = try await page.webView.callAsyncJavaScript("""
             Object.defineProperty(HTMLImageElement.prototype, 'complete', { get: () => false });
             render(text);
-            const height = document.documentElement.scrollHeight, heights = [];
-            while (!document.querySelector('#content .mermaid')) {
+            const height = document.documentElement.scrollHeight, heights = [], end = performance.now() + 60000;
+            while (!document.querySelector('#content .mermaid') && performance.now() < end) {
               for (const picture of document.querySelectorAll('body > div[id^="dmermaid-"] img')) {
                 heights.push(document.documentElement.scrollHeight - height);
                 picture.dispatchEvent(new Event('load')); // Without an address it would never come.
