@@ -58,6 +58,8 @@ final class ReloadRuleTests: XCTestCase {
     func testAFileWithTimesInWholeSecondsIsReloadedAgainEveryTenChecks() {
         XCTAssertEqual(reloads("aaaaaaaaaaa-aaaaaaaaaaaa", wholeSeconds: true), " !          !         ! ")
         XCTAssertEqual(reloads("aaaa-aaaaaaa", wholeSeconds: true), " !         !", "All checks count")
+        XCTAssertEqual(reloads("aaaaaaaaabcadef", wholeSeconds: true), " !         !!  ", "The two changes before it still count")
+        XCTAssertEqual(reloads("aaaaaaaaabcadef", wholeSeconds: true, newTextAt: 11), " !         !  !", "But not after a new text")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaa", failing: 11...12, wholeSeconds: true), " !         !!! ")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaaaaaaaaaaa"), " !                      ")
     }

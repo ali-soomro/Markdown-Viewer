@@ -412,22 +412,24 @@ final class FileWatcherTests: XCTestCase {
     }
 
     func testAFileThatWasEmptyDuringTheReadIsNotRead() throws {
-        let emptiedAfter = try XCTUnwrap(OpenFile(path: file.path, didRead: { self.overwrite("") }))
+        let emptiedAfter = try XCTUnwrap(OpenFile(path: file.path, didRead: { _ in self.overwrite("") }))
         XCTAssertNil(emptiedAfter.read())
         try write("one")
-        let filledAgain = try XCTUnwrap(OpenFile(path: file.path, didRead: { self.overwrite("two") }))
+        let filledAgain = try XCTUnwrap(OpenFile(path: file.path, didRead: { _ in self.overwrite("two") }))
         try write("")
         XCTAssertNil(filledAgain.read())
         try write("")
-        let filledAfter = try XCTUnwrap(OpenFile(path: file.path, didRead: { self.overwrite("two") }))
+        let filledAfter = try XCTUnwrap(OpenFile(path: file.path, didRead: { _ in self.overwrite("two") }))
         XCTAssertNil(filledAfter.read())
     }
 
     /// Otherwise reading would not end while a program writes faster than that.
     func testAGrowingFileIsReadUpToTheSizeItHad() throws {
-        let opened = try XCTUnwrap(OpenFile(path: file.path))
+        var end: UInt64?
+        let opened = try XCTUnwrap(OpenFile(path: file.path, didRead: { end = try? $0.offset() }))
         try write("one and more")
         XCTAssertEqual(opened.read(), Data("one".utf8))
+        XCTAssertEqual(end, 3, "It should not read more and throw it away")
     }
 
     func testAnOpenFileStaysTheSameWhateverHappensAtItsPath() throws {
@@ -454,15 +456,17 @@ final class FileWatcherTests: XCTestCase {
     func testAReadFileIsClosed() throws {
         let pipe = folder.appendingPathComponent("pipe").path
         XCTAssertEqual(mkfifo(pipe, 0o600), 0)
+        let writer = open(pipe, O_RDWR | O_NONBLOCK) // Without one, a mistake could make opening the pipe wait for ever.
         autoreleasepool {
             XCTAssertNotNil(OpenFile(path: file.path)?.read())
             XCTAssertNil(OpenFile(path: pipe))
         }
-        let open = (0..<getdtablesize()).filter { descriptor in
+        close(writer)
+        let stillOpen = (0..<getdtablesize()).filter { descriptor in
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
             return fcntl(descriptor, F_GETPATH, &path) == 0 && String(cString: path).contains(folder.lastPathComponent)
         }
-        XCTAssertEqual(open, [])
+        XCTAssertEqual(stillOpen, [])
     }
 
     func testOnlyANewTextStartsTheCountAgain() async throws {
