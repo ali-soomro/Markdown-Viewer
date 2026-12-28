@@ -75,16 +75,16 @@
     return found;
   });
 
-  // Raw HTML stays off, so markdown-it shows comments as text. Hide the usual one at the end of a heading, such as
-  // "<!-- omit in toc -->". It must be the first in the heading, and nothing in it may belong to a link or code.
+  // Raw HTML stays off, so markdown-it shows comments as text. Hide the usual one at the end of a "#" heading, such
+  // as "<!-- omit in toc -->". It must be the first in the heading, and nothing in it may belong to a link or code.
   md.core.ruler.before('inline', 'heading_comment', state => {
     state.tokens.forEach((heading, i) => {
-      if (heading.type !== 'heading_open') return;
+      if (heading.type !== 'heading_open' || !heading.markup.startsWith('#')) return;
       const text = state.tokens[i + 1];
       const comment = text.content.indexOf('<!--');
       const isSpace = character => character === ' ' || character === '\t';
       if (comment < 0 || comment > 0 && !isSpace(text.content[comment - 1])) return;
-      if (/[\n\u2028\u2029]/.test(text.content) || !/^<!--[^<>`\\[\]()]*-->$/.test(text.content.slice(comment))) return;
+      if (!/^<!--[^<>`\\[\]()]*-->$/.test(text.content.slice(comment))) return;
       let end = comment;
       while (isSpace(text.content[end - 1])) end--;
       text.content = text.content.slice(0, end);

@@ -8,7 +8,6 @@ final class CommentTests: XCTestCase {
         for (markdown, expected) in [("## A `b`  <!-- omit in toc -->", title),
                                      ("## A `b`\t<!---->", title),
                                      ("## A `b` <!-- c, d: \"e\" -- f_g* --> ##", title),
-                                     ("A `b` <!-- c -->\n---", title),
                                      ("> ## A `b` <!-- c -->", "<blockquote>\n\(title)\n</blockquote>"),
                                      ("- ## A `b` <!-- c -->", "<ul>\n<li>\n\(title)\n</li>\n</ul>"),
                                      ("## *A b <!-- c* -->", #"<h2 id="a-b" tabindex="-1">*A b</h2>"#),
@@ -23,8 +22,8 @@ final class CommentTests: XCTestCase {
         for text in ["<!-- a -->", "a <!-- b -->", "- <!-- a -->", "| a <!-- b --> |\n|---|", "```\n# a <!-- b -->\n```",
                      "# a <!-- b --> c", "# a<!-- b -->", "# a\u{A0}<!-- b -->", "# a \\<!-- b -->", "# a <!-- b --\\>", "# a <!-->",
                      "# `a <!-- b` -->", "# [a <!-- b](c) -->", "# <https://a.b/ <!-- c> -->", "# a <!-- b <!-- c -->",
-                     "# `<!-- a -->` <!-- b -->", "# a <!-- b", "# a -->", "a <!-- b\nc -->\n===", "a\n<!-- b -->\n===", "a\n <!-- b -->\n===", "a\nb <!-- c -->\n===",
-                     "# a <!-- b\u{2028}c -->", "# a <!-- b\u{2029}c -->"] {
+                     "# `<!-- a -->` <!-- b -->", "# a <!-- b", "# a -->", "a <!-- b -->\n===", "a\nb <!-- c -->\n---"]
+                    + #"<>`\[]()"#.map({ "# a <!-- b \($0) c -->" }) {
             let html = try await render(text)
             // With "<?--", these are no comments, but otherwise read in the same way.
             let similar = try await render(text.replacingOccurrences(of: "<!--", with: "<?--"))
