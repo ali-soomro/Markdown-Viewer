@@ -113,4 +113,24 @@ private final class PageView: WKWebView {
     /// Typing in a field on the page would otherwise add undo steps to the document, which mark it as edited, and
     /// closing it would then try to save it.
     override var undoManager: UndoManager? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.refuseToSave()
+    }
+}
+
+private extension NSWindow {
+    /// The document's own error is not enough: when Save As replaces a file, AppKit deletes it before it asks the
+    /// document for the new contents, and Save can lead to Save As. Only the window itself is always asked before the
+    /// document, so this adds the two commands to the class of the document windows. Other windows, such as the About
+    /// panel, have another class, and the menu stays disabled there.
+    func refuseToSave() {
+        let refuse: @convention(block) (NSWindow, Any?) -> Void = { window, _ in
+            window.presentError(CocoaError(.fileWriteNoPermission))
+        }
+        for command in [#selector(NSDocument.save(_:)), #selector(NSDocument.saveAs(_:))] where !responds(to: command) {
+            class_addMethod(type(of: self), command, imp_implementationWithBlock(refuse), "v@:@")
+        }
+    }
 }

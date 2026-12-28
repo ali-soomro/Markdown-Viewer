@@ -132,15 +132,3 @@ enum TextDecoder {
         Array((String(data: Data([byte]), encoding: .windowsCP1252) ?? "\u{FFFD}").utf8)
     }
 }
-
-/// The document's error is not enough: when Save As replaces a file, AppKit deletes it before it asks the document for the
-/// new contents, and Save can lead to Save As. AppKit offers both to the window before the document, so refuse here.
-extension NSWindow {
-    @objc func saveDocument(_ sender: Any?) {
-        presentError(CocoaError(.fileWriteNoPermission))
-    }
-
-    @objc func saveDocumentAs(_ sender: Any?) {
-        saveDocument(sender)
-    }
-}

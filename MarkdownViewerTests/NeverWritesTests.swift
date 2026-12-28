@@ -6,8 +6,11 @@ final class NeverWritesTests: XCTestCase {
     func testDocumentHasNothingToSave() {
         let document = MarkdownDocument()
         document.text = "“quote”"
-        XCTAssertThrowsError(try document.snapshot(contentType: .plainText)) { error in
-            XCTAssertEqual((error as? CocoaError)?.code, .fileWriteNoPermission)
+        XCTAssertTrue(MarkdownDocument.Snapshot.self == Never.self)
+        for type in MarkdownDocument.writableContentTypes {
+            XCTAssertThrowsError(try document.snapshot(contentType: type)) { error in
+                XCTAssertEqual((error as? CocoaError)?.code, .fileWriteNoPermission)
+            }
         }
     }
 
@@ -20,11 +23,18 @@ final class NeverWritesTests: XCTestCase {
         }
     }
 
-    func testWindowRefusesSaveAndSaveAs() {
+    func testOnlyTheWindowOfAPageRefusesSaveAndSaveAs() async throws {
+        let page = PageHost(markdown: "text")
+        try await page.wait(until: "true")
+        let window = Window(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(try page.webView)
         for command in [#selector(NSDocument.save(_:)), #selector(NSDocument.saveAs(_:))] {
-            let window = Window(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+            window.errors = []
             XCTAssertTrue(window.tryToPerform(command, with: nil))
             XCTAssertEqual(window.errors.map { ($0 as? CocoaError)?.code }, [.fileWriteNoPermission])
+            // The About panel is one. Without a document, the menu must not offer the commands there.
+            XCTAssertFalse(NSPanel.instancesRespond(to: command))
         }
     }
 
