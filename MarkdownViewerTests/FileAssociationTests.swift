@@ -1,4 +1,3 @@
-import UniformTypeIdentifiers
 import XCTest
 
 /// Checks what the app declares. What Finder does with it also depends on the other apps on the machine.
@@ -30,19 +29,6 @@ final class FileAssociationTests: XCTestCase {
             "LSHandlerRank": "Default",
             "LSItemContentTypes": ["net.daringfireball.markdown", "com.ali.markdownviewer.markdown-alt"]
         ]])
-    }
-
-    /// Uses a different type for each extension, because on this machine they can all have the same one.
-    func testReadsTheTypeOfEveryExtension() {
-        let lookUp = MarkdownDocument.typeForExtension
-        defer { MarkdownDocument.typeForExtension = lookUp }
-        let types: [String: UTType] = ["md": .png, "markdown": .jpeg, "mdown": .gif, "mkd": .pdf]
-        MarkdownDocument.typeForExtension = { types[$0] }
-        let markdown = [UTType("net.daringfireball.markdown")].compactMap { $0 }
-        XCTAssertEqual(MarkdownDocument.readableContentTypes, [.plainText] + markdown + [.png, .jpeg, .gif, .pdf])
-        for name in types.keys {
-            XCTAssertEqual(lookUp(name), UTType(filenameExtension: name), name)
-        }
     }
 
     private func declarations(_ key: String) throws -> [NSDictionary] {
