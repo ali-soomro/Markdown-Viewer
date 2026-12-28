@@ -67,6 +67,8 @@ final class RecordingCoordinator: WebView.Coordinator {
     private(set) var decisions: [(url: URL?, policy: WKNavigationActionPolicy)] = []
     private(set) var commits = 0
     private(set) var renders = 0
+    /// What the coordinator says to another load at the moment it has allowed the first one.
+    private(set) var policyForASecondLoad: WKNavigationActionPolicy?
 
     override func flush() {
         renders += 1
@@ -77,6 +79,9 @@ final class RecordingCoordinator: WebView.Coordinator {
         super.webView(webView, decidePolicyFor: navigationAction) { policy in
             self.decisions.append((navigationAction.request.url, policy))
             decisionHandler(policy)
+        }
+        if decisions.count == 1 {
+            super.webView(webView, decidePolicyFor: navigationAction) { self.policyForASecondLoad = $0 }
         }
     }
 

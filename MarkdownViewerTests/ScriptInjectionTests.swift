@@ -62,9 +62,11 @@ final class ScriptInjectionTests: XCTestCase {
         let policy = policies?.first
         var directives = try XCTUnwrap(policy).components(separatedBy: "; ")
         let script = directives.remove(at: try XCTUnwrap(directives.firstIndex { $0.hasPrefix("script-src ") }))
+        let files = try ["markdown-it", "markdown-it-task-lists", "markdown-it-anchor", "highlight", "mermaid"].map { try bundledScript("\($0).min.js") }
+            + [bundledScript("bridge.js")]
         let scripts = try await page.evaluate("Array.from(document.scripts, script => script.textContent)") as? [String]
-        let hashes = try XCTUnwrap(scripts).map { "'sha256-\(Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString())'" }
-        XCTAssertEqual(hashes.count, 6)
+        XCTAssertTrue(scripts == files, "The page must have the bundled scripts as they are")
+        let hashes = files.map { "'sha256-\(Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString())'" }
         XCTAssertEqual(script, "script-src " + hashes.joined(separator: " "))
         XCTAssertEqual(directives, [
             "default-src 'none'",
@@ -130,6 +132,7 @@ final class ScriptInjectionTests: XCTestCase {
             for _ in 0..<500 where coordinator.decisions.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
             try await Task.sleep(nanoseconds: 500_000_000) // An allowed navigation shows its page only a while after.
             XCTAssertEqual(coordinator.decisions.first?.policy, .allow, "The template")
+            XCTAssertEqual(coordinator.policyForASecondLoad, .cancel, "Asked before the template was loaded")
             let redirects = coordinator.decisions.dropFirst()
             XCTAssertFalse(redirects.isEmpty, "Nothing tried to redirect, so this proves nothing")
             for redirect in redirects {
@@ -236,6 +239,13 @@ final class ScriptInjectionTests: XCTestCase {
             page.update(markdown: "still here after \(destination)")
             try await page.wait(until: "window.__same && document.getElementById('content').textContent.includes('after \(destination)')", line: line)
         }
+    }
+
+    /// The text of a script in the app's resources, as the HTML parser reads it from the page.
+    private func bundledScript(_ name: String) throws -> String {
+        let folder = try XCTUnwrap(Bundle(for: WebView.Coordinator.self).url(forResource: "Resources", withExtension: nil))
+        let source = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
+        return "\n\(source)\n".replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     }
 
     /// Waits until exactly this was blocked, or the script ran.
