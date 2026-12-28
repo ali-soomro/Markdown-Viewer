@@ -27,8 +27,8 @@ final class LinkClickTests: XCTestCase {
 
         for index in 0..<6 {
             try await page.evaluate("document.querySelectorAll('#content a')[\(index)].click()")
-            let deadline = Date().addingTimeInterval(60)
-            while decisions.policies.count <= index, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+            let deadline = ContinuousClock.now + .seconds(60)
+            while decisions.policies.count <= index, ContinuousClock.now < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         }
         XCTAssertEqual(decisions.policies, Array(repeating: .cancel, count: 6))
         XCTAssertEqual(workspace.requests, [
