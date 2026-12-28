@@ -30,7 +30,6 @@ final class ReadingPositionTests: XCTestCase {
             ("same text added above", same + read + same, same + same + read + same),
             ("same text added below", same + read + same, same + read + same + same),
             ("same headings added above", repeated + fixed, fixed + repeated + fixed),
-            ("text like the id of a heading", above + "`<h2 id=\"a\"`\n\n" + read + below, added + above + "`<h2`\n\n" + added + read + "`<h2 id=\"b\"`\n\n" + below),
         ]
         let page = try await openPage()
         for (name, old, new) in cases {
@@ -67,6 +66,32 @@ final class ReadingPositionTests: XCTestCase {
                                          to: Self.above + new + "Read this.\n\n" + Self.below, reading: "Read this.", at: 40)
             XCTAssertLessThan(moved, 1.5, name)
         }
+    }
+
+    /// A text like the id of a heading is still a part of the text. If it was left out, the reader would follow it.
+    func testATextThatLooksLikeAnIdCounts() async throws {
+        let page = try await openPage()
+        let read = "Read this.\n\n"
+        let moved = try await reload(page, from: Self.above + "`<h2 id=\"a\">`\n\n" + read + Self.below,
+                                     to: Self.added + Self.above + read + Self.below + "`<h2 id=\"b\">`\n\n" + Self.added, reading: "Read this.", at: 40)
+        XCTAssertLessThan(moved, 1.5)
+    }
+
+    /// Nothing else is visible, so only what follows can tell the copies apart.
+    func testTheRightCopyOfALongTextStays() async throws {
+        let page = try await openPage()
+        let long = "```\n" + String(repeating: "Same\n", count: 100) + "```\n\n"
+        let places = try await page.evaluate("""
+            var copy = () => Array.from(document.querySelectorAll('#content pre')).pop().getBoundingClientRect();
+            render(\(quoted(long + Self.above + long + Self.below)));
+            scrollTo(0, scrollY + copy().top + 100);
+            var before = copy();
+            render(\(quoted(long + Self.above + long + "New.\n\n" + long + Self.below)));
+            [before.top, copy().top, before.bottom - innerHeight]
+            """) as? [Double] ?? []
+        XCTAssertEqual(places.first ?? 0, -100, accuracy: 1.5)
+        XCTAssertEqual(places.dropFirst().first ?? 0, -100, accuracy: 1.5)
+        XCTAssertGreaterThan(places.last ?? 0, 0, "It should fill the window")
     }
 
     /// The first block in the window occurs several times, and the next one shows which copy it is.
@@ -230,6 +255,45 @@ final class ReadingPositionTests: XCTestCase {
         XCTAssertEqual(state.first, 20, "There should be a scroll bar")
         XCTAssertEqual(state.dropFirst().first ?? 99, 0, accuracy: 1.5)
         XCTAssertEqual(state.last, 0, "The very end should stay the very end")
+
+        // The only text that stays is behind the scroll bar, so it is not visible.
+        let hidden = try await page.evaluate("""
+            render(\(quoted(Self.above + "Keep.\n\n" + Self.below)));
+            scrollTo(0, scrollY + place('Keep.') - document.documentElement.clientHeight - 5);
+            var share = scrollY / end();
+            render(\(quoted(Self.text("Other", 1...150) + "Keep.\n\n" + Self.text("Different", 1...20))));
+            [scrollY - share * end(), place('Keep.') - document.documentElement.clientHeight]
+            """) as? [Double] ?? []
+        XCTAssertEqual(hidden.first ?? 99, 0, accuracy: 1)
+        XCTAssertGreaterThan(abs(hidden.last ?? 0), 100, "Both ways should lead to different places")
+    }
+
+    /// WebKit can scroll by itself to keep another text in place, which is not the reader's doing.
+    func testAWindowThatGetsNarrowerKeepsTheDiagram() async throws {
+        let page = try await openPage()
+        let long = (1...60).map { "Above \($0). " + String(repeating: "More words. ", count: 12) + "\n\n" }.joined()
+        let old = long + Self.diagram + Self.below
+        try await openDrawn(page, old, count: 1)
+        try await holdDiagrams(page, withoutHelp: false)
+        let before = try await page.evaluate("""
+            var diagram = () => document.querySelector('#content .mermaid').getBoundingClientRect();
+            scrollTo(0, scrollY + diagram().bottom - 100);
+            var before = diagram().top;
+            render(\(quoted(old + Self.added)));
+            before
+            """) as? Double ?? 0
+        try await page.wait(until: "held.length === 1", timeout: 60)
+        try await page.evaluate("document.body.style.maxWidth = '500px'; 0")
+        try await waitForFrames(page)
+        let isOff = "!CSS.supports('overflow-anchor', 'none') || getComputedStyle(document.documentElement).overflowAnchor === 'none'"
+        let isOffMeanwhile = try await page.evaluate(isOff) as? Bool
+        XCTAssertEqual(isOffMeanwhile, true)
+        try await page.evaluate("held[0]()")
+        try await waitUntilDrawn(page, count: 1)
+        let isOnAgain = try await page.evaluate("document.documentElement.style.overflowAnchor === ''") as? Bool
+        XCTAssertEqual(isOnAgain, true)
+        let after = try await page.evaluate("diagram().top") as? Double
+        XCTAssertEqual(after ?? 0, before, accuracy: 1.5)
     }
 
     /// Its source is so short that it is above the window until the diagram is drawn.
@@ -326,9 +390,9 @@ final class ReadingPositionTests: XCTestCase {
 
     /// From now on each finished diagram waits in `held` until the test lets it go. Newer versions of WebKit keep the text
     /// in place by themselves if only something above it changes, which would hide mistakes.
-    private func holdDiagrams(_ page: PageHost) async throws {
+    private func holdDiagrams(_ page: PageHost, withoutHelp: Bool = true) async throws {
         try await page.evaluate("""
-            document.documentElement.style.overflowAnchor = 'none';
+            if (\(withoutHelp)) document.head.insertAdjacentHTML('beforeend', '<style>* { overflow-anchor: none !important }</style>');
             var held = [];
             const draw = mermaid.render;
             mermaid.render = async (...all) => {
@@ -368,6 +432,9 @@ final class ReadingPositionTests: XCTestCase {
 
     private func openPage() async throws -> PageHost {
         let page = PageHost(markdown: "Start")
+        // A change between light and dark would draw all diagrams again.
+        for _ in 0..<500 where (try? page.webView) == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        try page.webView.appearance = NSAppearance(named: .aqua)
         try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
         // The document is rendered once more when the page has finished loading.
         for _ in 0..<3000 where try page.webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }

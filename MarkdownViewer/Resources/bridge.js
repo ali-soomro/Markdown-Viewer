@@ -187,17 +187,22 @@
         container.innerHTML = '<pre class="mermaid-error">Mermaid error: ' + escapeHtml(String(e && e.message || e)) + '</pre>';
       }
       if (!block.isConnected) return; // the document was rendered again, and "reading" belongs to the new one
-      if (reading?.y !== window.scrollY) reading = null; // the reader has scrolled
+      if (reading?.y !== window.scrollY) keepInPlace(null); // the reader has scrolled
       if (reading?.block === block) reading.block = container;
       block.replaceWith(container);
       if (reading) scrollToReading();
     }
-    reading = null;
+    keepInPlace(null);
   }
 
   let blockHTML = []; // the HTML of each block, before diagrams are drawn
   // Until all diagrams are drawn: the block that stays, its distance from the top of the window, and the scroll position.
   let reading = null;
+  function keepInPlace(newReading) {
+    reading = newReading;
+    // Newer versions of WebKit scroll by themselves to keep a text in place, which would look as if the reader had.
+    document.documentElement.style.overflowAnchor = reading ? 'none' : '';
+  }
 
   // Lists and tables can be long, so each item and each row is a block. Labels in diagrams can have them too.
   function currentBlocks() {
@@ -226,7 +231,7 @@
     blockHTML = newBlocks.map(htmlWithoutIds);
     const newIndex = blockFinder(oldHTML, blockHTML);
     const kept = visible.find(({ index }) => newIndex(index) >= 0);
-    reading = kept ? { block: newBlocks[newIndex(kept.index)], top: kept.rect.top } : null;
+    keepInPlace(kept ? { block: newBlocks[newIndex(kept.index)], top: kept.rect.top } : null);
     if (reading) scrollToReading();
     else window.scrollTo(0, isAtEnd ? endOfPage() : Math.round(ratio * endOfPage()));
   }
@@ -288,7 +293,7 @@
     const heading = Array.from(headings).find(h => h.id !== '' && h.id === id);
     const isTop = id === '' || id.toLowerCase() === 'top';
     if (!heading && !isTop) return;
-    reading = null;
+    keepInPlace(null);
     if (heading) heading.scrollIntoView(); else window.scrollTo(0, 0);
   }
 
