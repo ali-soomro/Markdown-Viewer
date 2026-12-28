@@ -14,43 +14,46 @@ final class NeverWritesTests: XCTestCase {
         }
     }
 
-    /// Notes errors instead of showing them.
-    private final class Window: NSWindow {
-        var errors: [Error] = []
+    /// Notes saves instead of making them.
+    private class Document: NSDocument {
+        static var saves = 0
 
-        required override init(contentRect: NSRect, styleMask: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
-            super.init(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: flag)
-        }
-
-        override func presentError(_ error: Error) -> Bool {
-            errors.append(error)
-            return false
+        override func save(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType,
+                           completionHandler: @escaping (Error?) -> Void) {
+            Self.saves += 1
+            completionHandler(nil)
         }
     }
 
-    func testOnlyTheWindowOfAPageRefusesSaveAndSaveAs() async throws {
-        // The commands are added to the window's class, so this uses one that no earlier run has changed.
-        let ownClass: AnyClass = try XCTUnwrap(objc_allocateClassPair(Window.self, "Window \(UUID().uuidString)", 0))
-        objc_registerClassPair(ownClass)
-        let window = try XCTUnwrap(ownClass as? Window.Type)
-            .init(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        let commands = [#selector(NSDocument.save(_:)), #selector(NSDocument.saveAs(_:))]
-        for command in commands { XCTAssertFalse(window.responds(to: command)) }
+    func testDocumentOfAPageRefusesEverySave() async throws {
+        // The refusal replaces this in the class, so put it back for the next run in the same process.
+        let save = #selector(NSDocument.save(to:ofType:for:completionHandler:))
+        let original = try XCTUnwrap(class_getMethodImplementation(Document.self, save))
+        defer { class_replaceMethod(Document.self, save, original, nil) }
+        Document.saves = 0
 
+        let document: NSDocument = Document()
+        NSDocumentController.shared.addDocument(document)
+        defer { NSDocumentController.shared.removeDocument(document) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: WebView(markdown: "text", baseDirectory: nil))
         window.contentView?.layoutSubtreeIfNeeded()
         // SwiftUI may add the web view later.
-        for _ in 0..<500 where !window.responds(to: commands[0]) { try await Task.sleep(nanoseconds: 10_000_000) }
-        for command in commands {
-            window.errors = []
-            // The window itself, because AppKit asks the document before anything that comes after the window.
-            guard window.responds(to: command) else { XCTFail("\(command) reaches the document"); continue }
-            window.perform(command, with: nil)
-            XCTAssertEqual(window.errors.map { ($0 as? CocoaError)?.code }, [.fileWriteNoPermission])
-            // The About panel is one. Without a document, the menu must not offer the commands there.
-            XCTAssertFalse(NSPanel.instancesRespond(to: command))
+        for _ in 0..<500 where class_getMethodImplementation(Document.self, save) == original {
+            try await Task.sleep(nanoseconds: 10_000_000)
         }
+
+        let operations: [NSDocument.SaveOperationType] = [
+            .saveOperation, .saveAsOperation, .saveToOperation,
+            .autosaveInPlaceOperation, .autosaveElsewhereOperation, .autosaveAsOperation,
+        ]
+        for operation in operations {
+            var errors: [Error?] = []
+            document.save(to: URL(fileURLWithPath: "/dev/null"), ofType: "", for: operation) { errors.append($0) }
+            XCTAssertEqual(errors.map { ($0 as? CocoaError)?.code }, [.fileWriteNoPermission])
+        }
+        XCTAssertEqual(Document.saves, 0)
     }
 
     /// The window's undo manager is the document's, and an undo step there marks the document as edited.

@@ -116,21 +116,24 @@ private final class PageView: WKWebView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        window?.refuseToSave()
+        // AppKit lists a document before it makes the window.
+        NSDocumentController.shared.documents.forEach { $0.refuseToSave() }
     }
 }
 
-private extension NSWindow {
-    /// The document's own error is not enough: when Save As replaces a file, AppKit deletes it before it asks the
-    /// document for the new contents, and Save can lead to Save As. Only the window itself is always asked before the
-    /// document, so this adds the two commands to the class of the document windows. Other windows, such as the About
-    /// panel, have another class, and the menu stays disabled there.
+private extension NSDocument {
+    /// The error from `MarkdownDocument` is not enough: when a save replaces a file, AppKit can delete that file before
+    /// it asks for the new contents. Every save to a place that the user picks goes through this method, also the one
+    /// that closing an unsaved copy offers, so replace it in the class that SwiftUI uses for documents.
     func refuseToSave() {
-        let refuse: @convention(block) (NSWindow, Any?) -> Void = { window, _ in
-            window.presentError(CocoaError(.fileWriteNoPermission))
-        }
-        for command in [#selector(NSDocument.save(_:)), #selector(NSDocument.saveAs(_:))] where !responds(to: command) {
-            class_addMethod(type(of: self), command, imp_implementationWithBlock(refuse), "v@:@")
-        }
+        guard let refusal = class_getInstanceMethod(NSDocument.self, #selector(refuse(_:ofType:for:completionHandler:)))
+        else { return }
+        class_replaceMethod(type(of: self), #selector(save(to:ofType:for:completionHandler:)),
+                            method_getImplementation(refusal), method_getTypeEncoding(refusal))
+    }
+
+    @objc func refuse(_ url: URL, ofType typeName: String, for saveOperation: SaveOperationType,
+                      completionHandler: @escaping (Error?) -> Void) {
+        completionHandler(CocoaError(.fileWriteNoPermission))
     }
 }
