@@ -106,7 +106,7 @@ enum TextDecoder {
     /// like that ends a word, so no letter comes next unless the symbol is a dash or an apostrophe.
     /// That sets É” apart from the œ in Bœuf, which would be BÅ“uf.
     private static func couldEndWindows1252Word(_ symbol: UInt8, next: UInt8?) -> Bool {
-        let isDashOrApostrophe = [0x92, 0x96, 0x97].contains(symbol)
+        let isDashOrApostrophe = [0x92, 0x96, 0x97, 0xAD].contains(symbol) // AD is the soft hyphen.
         guard let next, !isDashOrApostrophe else { return true }
         // From C0 on are the accented letters, which are also the bytes that start a character in UTF-8.
         let isLetter = next >= 0xC0 || (0x41...0x5A).contains(next) || (0x61...0x7A).contains(next)

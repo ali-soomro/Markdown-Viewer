@@ -57,7 +57,7 @@ final class TextEncodingTests: XCTestCase {
         // These pairs and triples, such as C9 94 for É”, are also well-formed UTF-8.
         for text in ["“CAFÉ”", "“Spaß”", "„CAFÉ“", "“CAFÉ… É—”", "“café…”", "«\u{A0}CAFÉ\u{A0}»", "«\u{A0}thé\u{A0}»",
                      "»Spaß«", "»SMÅ« og »BLÅ«", "›Spaß‹", "# CAFÉ™ — menu", "NESTLÉ® — NESTLÉ® and NESTLÉ®",
-                     "“CAFÉ’s” CAFÉ’s, CAFÉ’s", "CAFÉ—bar …", "CAFÉ–bar …"] {
+                     "“CAFÉ’s” CAFÉ’s, CAFÉ’s", "CAFÉ—bar …", "CAFÉ–bar …", "PRÉ\u{AD}FACE…"] {
             try check(XCTUnwrap(text.data(using: .windowsCP1252)), reads: text)
         }
     }
