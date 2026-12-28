@@ -17,6 +17,7 @@ final class MarkdownDocument: ReferenceFileDocument {
 
     init() { self.text = "" }
 
+    /// Only passes the file on, because tests cannot make a configuration.
     convenience init(configuration: ReadConfiguration) throws { try self.init(file: configuration.file) }
 
     init(file: FileWrapper) throws {
@@ -46,7 +47,7 @@ extension String {
 /// Turns the bytes of a file into text. Unreadable characters become U+FFFD, so this never fails.
 enum TextDecoder {
     static func decode(_ data: Data) -> String {
-        // UTF-32 goes first because its little-endian mark starts with the UTF-16 one.
+        // UTF-32 goes first because its little-endian mark starts with the UTF-16 one. Text does not begin with U+0000.
         if data.starts(with: [0xFF, 0xFE, 0, 0]) { return decode(data.dropFirst(4), as: UTF32.self, bigEndian: false) }
         if data.starts(with: [0, 0, 0xFE, 0xFF]) { return decode(data.dropFirst(4), as: UTF32.self, bigEndian: true) }
         if data.starts(with: [0xFF, 0xFE]) { return decode(data.dropFirst(2), as: UTF16.self, bigEndian: false) }
