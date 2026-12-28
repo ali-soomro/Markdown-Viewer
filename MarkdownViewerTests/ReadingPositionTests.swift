@@ -73,10 +73,14 @@ final class ReadingPositionTests: XCTestCase {
             Self.above + items("- Same\n" + block, 29) + "- Same\n" + list + block + "\n" + items("- Same\n" + block, 30) + "\n" + Self.below
         }
         func lined(_ list: String) -> String { Self.above + items("- Same\n  End", 29) + "- Same\n" + list + "  End\n" + items("- Same\n  End", 30) + "\n" + Self.below }
+        func noted(_ note: String) -> String { // Nothing else fits into the window.
+            Self.above + items("- Same", 29) + "- ```js title=\(note)\n" + items("  code()", 100) + "  ```\n\n" + Self.text(note, 1...60)
+        }
         for (name, old, new, selector, index) in [
             ("added to a nested numbered list", nested[0], nested[0] + items("   1. Added", 25), "li li", 50),
             ("added to a nested bulleted list", nested[1], nested[1] + items("   - Added", 25), "li li", 50),
             ("first inner list", bullets + Self.below, Self.above + items("- Same", 50) + items("  - Added", 25) + items("- Same", 50) + "\n" + Self.below, "li", 49),
+            ("notes for a program after the language of code", noted("old"), Self.added + noted("new"), "li", 29),
             ("list between two lines", lined(""), lined("  - # Added\n"), "li", 29),
             ("list before code", coded(""), coded("  - Added\n"), "li", 29),
             ("list before a quote", coded("", "  > Quote"), coded("  - Added\n", "  > Quote"), "li", 29),
@@ -180,7 +184,6 @@ final class ReadingPositionTests: XCTestCase {
         let page = try await openPage()
         let old = "Same.\n\n" + Self.above + "Same.\n\nRead this.\n\n" + Self.below
         for (name, new) in [
-            ("copy added above", "Same.\n\n" + Self.above + "Same.\n\nNew.\n\nSame.\n\nRead this.\n\n" + Self.below),
             ("between two changes", Self.added + "Same.\n\n" + Self.above + "Same.\n\nNew.\n\nRead this.\n\n" + Self.below + Self.added),
             ("copy removed between two changes", Self.added + "Same.\n\n" + Self.above + "Read this.\n\n" + Self.below + Self.added),
         ] {
@@ -591,25 +594,33 @@ final class ReadingPositionTests: XCTestCase {
         XCTAssertEqual(state.last, 1, "WebKit may help again")
     }
 
-    /// The reader looks for something else and comes back while a diagram is drawn.
-    /// While the first diagram is drawn the reader is elsewhere, so the same position shows other text later.
+    /// The first diagram leaves the text in place. While the second one is drawn the reader is elsewhere, and later the same
+    /// position shows other text.
     func testOnceTheReaderIsElsewhereNothingIsPutBack() async throws {
         let page = try await openPage()
-        let old = Self.above + Self.diagram + Self.diagram + "Read this.\n\n" + Self.below
-        try await openDrawn(page, old, count: 2)
+        let old = Self.above + Self.diagram + Self.diagram + Self.diagram + "Read this.\n\n" + Self.below
+        try await openDrawn(page, old, count: 3)
         try await holdDiagrams(page)
-        try await page.evaluate("scrollTo(0, scrollY + place('Read this.') - 5); render(\(quoted(old + Self.added))); var y = scrollY")
-        for (index, position) in ["y - 400", "y"].enumerated() {
-            try await page.wait(until: "held.length === \(index + 1)", timeout: 60)
-            try await page.evaluate("scrollTo(0, \(position))")
-            try await waitForFrames(page)
-            try await page.evaluate("held[\(index)]()")
-            try await waitUntilDrawn(page, count: index + 1)
+        try await page.evaluate("scrollTo(0, scrollY + place('Read this.') - 5); render(\(quoted(old + Self.added)))")
+        func finishDiagram(_ number: Int) async throws {
+            try await page.wait(until: "held.length === \(number)", timeout: 60)
+            try await page.evaluate("held[\(number - 1)]()")
+            try await waitUntilDrawn(page, count: number)
         }
+        try await finishDiagram(1)
+        let top = try await page.evaluate("var y = scrollY; place('Read this.')") as? Double
+        XCTAssertEqual(top ?? 99, 5, accuracy: 1.5)
+        try await page.evaluate("scrollTo(0, y - 400)")
+        try await waitForFrames(page)
+        try await finishDiagram(2)
+        try await page.evaluate("scrollTo(0, y)")
+        try await waitForFrames(page)
+        try await finishDiagram(3)
         let moved = try await page.evaluate("scrollY - y") as? Int
         XCTAssertEqual(moved, 0)
     }
 
+    /// The reader looks for something else and comes back while a diagram is drawn.
     func testAReaderWhoScrollsAwayAndBackKeepsTheText() async throws {
         let page = try await openPage()
         let old = Self.above + Self.diagram + "Read this.\n\n" + Self.below

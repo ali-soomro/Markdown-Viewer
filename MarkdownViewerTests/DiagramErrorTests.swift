@@ -27,7 +27,10 @@ final class DiagramErrorTests: XCTestCase {
     func testDiagramsDoNotRemoveEachOther() async throws {
         let page = PageHost(markdown: "start")
         try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
-        // The page may still render "start" again, so this keeps hold of the quote that the diagram is in.
+        // The page renders "start" once more when it has finished loading.
+        for _ in 0..<3000 where try page.webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await page.evaluate("requestAnimationFrame(() => requestAnimationFrame(() => { window.__isSettled = true; })); 0")
+        try await page.wait(until: "window.__isSettled", timeout: 60)
         try await page.evaluate("""
             performance.now = () => 1234; // The ids of the diagrams contain the time.
             window.__ids = [];
@@ -35,11 +38,10 @@ final class DiagramErrorTests: XCTestCase {
             window.mermaid.render = (id, ...rest) => { window.__ids.push(id); return draw.call(window.mermaid, id, ...rest); };
             window.render('```mermaid\\ngraph TD; A[Open\\n```');
             window.render('> ```mermaid\\n> graph TD; A[Open]\\n> ```');
-            window.__quote = document.querySelector('#content blockquote');
             0
             """)
-        try await page.wait(until: "window.__quote.querySelector('.mermaid')", timeout: 60)
-        let texts = try await page.evaluate("Array.from(window.__quote.querySelectorAll('.mermaid svg .node'), e => e.textContent.trim())") as? [String]
+        try await page.wait(until: "document.querySelector('#content blockquote .mermaid')", timeout: 60)
+        let texts = try await page.evaluate("Array.from(document.querySelectorAll('#content blockquote .mermaid svg .node'), e => e.textContent.trim())") as? [String]
         XCTAssertEqual(texts, ["Open"])
         let ids = try await page.evaluate("window.__ids") as? [String] ?? []
         XCTAssertGreaterThanOrEqual(ids.count, 2)
