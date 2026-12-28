@@ -108,12 +108,11 @@
       url = new URL(address, 'file:///' + madeUp.repeat(depth));
     } catch { return address; }
     if (url.protocol !== 'file:') return address;
-    const { search, hash } = url;
-    url.search = url.hash = '';
+    const end = url.href.search(/[?#]|$/);
     const parts = url.pathname.split(madeUp); // not the name of a server, which can be the made-up one in capitals
-    const path = parts.length > 1 ? './' + '../'.repeat(depth - parts.length + 1) + parts.at(-1) : url.href;
+    const path = parts.length > 1 ? './' + '../'.repeat(depth - parts.length + 1) + parts.at(-1) : url.href.slice(0, end);
     // With another "?v=2" WebKit loads the image again, and the part after "#" can choose a part of an SVG.
-    return 'local-image:///?' + encodeURIComponent(path) + search + hash;
+    return 'local-image:///?' + encodeURIComponent(path) + url.href.slice(end);
   }
 
   const imageElement = md.renderer.rules.image;

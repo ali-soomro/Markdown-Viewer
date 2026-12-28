@@ -173,10 +173,10 @@ final class LocalImageTests: XCTestCase {
 
     /// A style in a diagram could find it there and tell a web server.
     func testThePageDoesNotSayWhereTheDocumentIs() async throws {
-        let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c) ![](\u{F6}.png?v=1) ![](o\u{308}.png)", baseDirectory: folder)
-        try await page.wait(until: "document.querySelectorAll('#content img').length === 6", timeout: 60)
+        let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c) ![](\u{F6}.png?v=1) ![](o\u{308}.png) ![](d.png?) ![](d.png#) ![](d.svg?#e?f)", baseDirectory: folder)
+        try await page.wait(until: "document.querySelectorAll('#content img').length === 9", timeout: 60)
         let addresses = try await page.evaluate("Array.from(document.querySelectorAll('#content img'), image => image.getAttribute('src'))") as? [String]
-        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "#c", "%25C3%25B6.png?v=1", "o%25CC%2588.png"].map { "local-image:///?.%2F" + $0 })
+        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "#c", "%25C3%25B6.png?v=1", "o%25CC%2588.png", "d.png?", "d.png#", "d.svg?#e?f"].map { "local-image:///?.%2F" + $0 })
         let html = try await page.evaluate("document.body.innerHTML") as? String
         let id = try XCTUnwrap(folder.lastPathComponent.split(separator: " ").last)
         XCTAssertEqual(html?.contains(id), false, html ?? "nil")
@@ -213,11 +213,11 @@ final class LocalImageTests: XCTestCase {
 
     func testAFileThatIsReplacedByAPipeJustBeforeItIsOpenedIsClosedAgain() throws {
         try write(png(width: 7), to: "a.png")
-        let pipe = folder.path + "/pipe", images = LocalImages(folder: folder), openFile = images.openFile
+        let pipe = folder.path + "/pipe", images = LocalImages(folder: folder)
         XCTAssertEqual(mkfifo(pipe, 0o600), 0)
         var descriptor: Int32 = -1
         images.openFile = { _ in
-            descriptor = openFile(pipe)
+            descriptor = Darwin.open(pipe, O_RDONLY | O_NONBLOCK)
             return descriptor
         }
         XCTAssertNil(images.open(try address(of: "a.png")))
