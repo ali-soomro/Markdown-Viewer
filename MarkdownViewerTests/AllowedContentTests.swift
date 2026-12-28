@@ -80,33 +80,54 @@ final class AllowedContentTests: XCTestCase {
 /// Serves a few files on this computer only.
 private final class TestServer {
     private let listener: NWListener
+    private let files: [String: (type: String, data: Data)]
     var address: String { "http://127.0.0.1:\(listener.port?.rawValue ?? 0)" }
 
     init(files: [String: (type: String, data: Data)]) async throws {
+        self.files = files
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
         listener = try NWListener(using: parameters)
-        listener.newConnectionHandler = { connection in
+        listener.newConnectionHandler = { [weak self] connection in
             connection.start(queue: .main)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { request, _, _, _ in
-                // The first line is like "GET /a.png HTTP/1.1".
-                let words = String(decoding: request ?? Data(), as: UTF8.self).split(separator: " ")
-                let file = words.count > 1 ? files[String(words[1])] : nil
-                // Fonts are only used if the server allows that for pages from elsewhere.
-                let head = "HTTP/1.1 \(file == nil ? "404 Not Found" : "200 OK")\r\nContent-Type: \(file?.type ?? "text/plain")\r\n"
-                    + "Content-Length: \(file?.data.count ?? 0)\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
-                connection.send(content: Data(head.utf8) + (file?.data ?? Data()), completion: .contentProcessed { _ in connection.cancel() })
-            }
+            self?.answer(connection, request: Data())
         }
-        await withCheckedContinuation { ready in
-            listener.stateUpdateHandler = { [listener] state in
-                guard state != .setup else { return }
-                listener.stateUpdateHandler = nil
-                ready.resume()
-            }
-            listener.start(queue: .main)
-        }
+        try await start()
     }
 
     deinit { listener.cancel() }
+
+    /// Returns when the server has a port, or throws if it does not get one in time.
+    private func start() async throws {
+        try await withCheckedThrowingContinuation { (started: CheckedContinuation<Void, Error>) in
+            var isOver = false
+            func finish(_ result: Result<Void, Error>) {
+                if !isOver { started.resume(with: result) }
+                isOver = true
+            }
+            listener.stateUpdateHandler = { state in
+                if case .ready = state { finish(.success(())) }
+                if case .failed(let error) = state { finish(.failure(error)) }
+            }
+            listener.start(queue: .main)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { finish(.failure(URLError(.timedOut))) }
+        }
+    }
+
+    /// Reads until the empty line that ends a request. The first line is like "GET /a.png HTTP/1.1".
+    private func answer(_ connection: NWConnection, request: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self, let data else { return connection.cancel() }
+            let request = request + data
+            guard request.range(of: Data("\r\n\r\n".utf8)) != nil else {
+                return isComplete || error != nil ? connection.cancel() : self.answer(connection, request: request)
+            }
+            let words = String(decoding: request, as: UTF8.self).split(separator: " ")
+            let file = words.count > 1 ? self.files[String(words[1])] : nil
+            // Fonts are only used if the server allows that for pages from elsewhere.
+            let head = "HTTP/1.1 \(file == nil ? "404 Not Found" : "200 OK")\r\nContent-Type: \(file?.type ?? "text/plain")\r\n"
+                + "Content-Length: \(file?.data.count ?? 0)\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(head.utf8) + (file?.data ?? Data()), completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
 }

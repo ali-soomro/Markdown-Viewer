@@ -122,33 +122,35 @@ final class ScriptInjectionTests: XCTestCase {
         try await forEachDestination { page, destination in page.update(markdown: self.redirect(to: destination)) }
     }
 
-    /// The page is rendered when it is ready, and once more when it has loaded. Both times a diagram tries to redirect it.
-    /// The last address is the page's own, which WebKit takes for a reload. Rendering again because of that would bring the
-    /// redirect back, and so on.
+    /// The page is rendered when it is ready, and once more when it has loaded. WebKit has room for one redirect only, so
+    /// each of the two renders gets its turn. The last address is the page's own, which WebKit takes for a reload.
+    /// Rendering again because of that would bring the redirect back, and so on.
     func testDiagramInTheFirstDocumentCannotRedirectThePage() async throws {
         let folder = URL(fileURLWithPath: "/System/Library/CoreServices", isDirectory: true)
         for destination in ["about:blank", "http://127.0.0.1/", folder.absoluteString] {
-            let coordinator = RecordingCoordinator()
-            coordinator.lastMarkdown = redirect(to: destination)
-            coordinator.firstFrame = "http://127.0.0.1/frame"
-            defer { coordinator.answerFirstFrame() }
-            let first = "http://127.0.0.1/first"
-            let page = PageHost(WebView(markdown: redirect(to: first), baseDirectory: folder, newCoordinator: { coordinator }))
-            // WebKit keeps a redirect until the page has loaded, so let that happen only after the first diagram is there.
-            try await page.wait(until: "document.querySelector('#content .mermaid svg')", timeout: 30)
-            XCTAssertNil(coordinator.decisionsBeforeFinish, "The page has finished loading already")
-            coordinator.answerFirstFrame()
-            for _ in 0..<1500 where !coordinator.decisions.dropFirst().contains(where: { $0.url?.absoluteString == destination }) {
-                try await Task.sleep(nanoseconds: 20_000_000)
+            let diagram = redirect(to: destination)
+            for (first, last) in [(diagram, "start"), ("start", diagram)] {
+                let coordinator = RecordingCoordinator()
+                coordinator.lastMarkdown = last
+                coordinator.firstFrame = "http://127.0.0.1/frame"
+                defer { coordinator.answerFirstFrame() }
+                let page = PageHost(WebView(markdown: first, baseDirectory: folder, newCoordinator: { coordinator }))
+                // WebKit keeps a redirect until the page has loaded, so let that happen only after the first render is done.
+                try await page.wait(until: "document.querySelector('#content \(first == diagram ? ".mermaid svg" : "p")')", timeout: 30)
+                XCTAssertNil(coordinator.decisionsBeforeFinish, "The page has finished loading already")
+                coordinator.answerFirstFrame()
+                for _ in 0..<1500 where coordinator.decisions.count < 3 { try await Task.sleep(nanoseconds: 20_000_000) }
+                try await Task.sleep(nanoseconds: 500_000_000) // An allowed navigation shows its page only a while after.
+                XCTAssertEqual(coordinator.decisions.first?.policy, .allow, "The template")
+                let refused = coordinator.decisions.dropFirst()
+                XCTAssertEqual(refused.first?.url?.absoluteString, "http://127.0.0.1/frame")
+                XCTAssertGreaterThan(refused.count, 1, "The diagram did not try to redirect")
+                for redirect in refused.dropFirst() { XCTAssertEqual(redirect.url?.absoluteString, destination) }
+                for decision in refused { XCTAssertEqual(decision.policy, .cancel) }
+                XCTAssertEqual(coordinator.commits, 1, "Only the template")
+                XCTAssertEqual(coordinator.renders, 2)
+                try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
             }
-            try await Task.sleep(nanoseconds: 500_000_000) // An allowed navigation shows its page only a while after.
-            XCTAssertEqual(coordinator.decisions.first?.policy, .allow, "The template")
-            let redirects = coordinator.decisions.dropFirst()
-            XCTAssertEqual(Set(redirects.map(\.url?.absoluteString)), ["http://127.0.0.1/frame", first, destination])
-            for redirect in redirects { XCTAssertEqual(redirect.policy, .cancel, "\(redirect)") }
-            XCTAssertEqual(coordinator.commits, 1, "Only the template")
-            XCTAssertEqual(coordinator.renders, 2)
-            try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
         }
     }
 
