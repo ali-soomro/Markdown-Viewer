@@ -4,13 +4,13 @@ import UniformTypeIdentifiers
 final class MarkdownDocument: ReferenceFileDocument {
     typealias Snapshot = String
 
+    static let filenameExtensions = ["md", "markdown", "mdown", "mkd"]
+
+    /// Looking up an extension finds the type of the files the system would hand over: the one in Info.plist,
+    /// or another app's type if the system prefers that.
     static var readableContentTypes: [UTType] {
-        var types: [UTType] = [.plainText]
-        if let md = UTType("net.daringfireball.markdown") { types.append(md) }
-        if let md = UTType(filenameExtension: "md") { types.append(md) }
-        if let mdown = UTType(filenameExtension: "mdown") { types.append(mdown) }
-        if let markdown = UTType(filenameExtension: "markdown") { types.append(markdown) }
-        return types
+        let markdown = [UTType("net.daringfireball.markdown")] + filenameExtensions.map { UTType(filenameExtension: $0) }
+        return [.plainText] + markdown.compactMap { $0 }
     }
 
     @Published var text: String
