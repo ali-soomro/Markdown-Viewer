@@ -29,6 +29,7 @@ final class LocalImageTests: XCTestCase {
             ("linked/%2E%2e/escaped.png", "docs/escaped.png"), ("missing/.%2E/dots.png", "docs/dots.png"), ("ending%2epng", "docs/ending.png"),
             ("//\(folder.path(percentEncoded: true))docs/missing/%2E%2E/slashes.png", "docs/slashes.png"), ("a%2Eb:colon.png", "docs/a.b:colon.png"),
             ("//localhost\(folder.path(percentEncoded: true))docs/here.png", "docs/here.png"), ("../docs/./again.png", "docs/again.png"),
+            ("photos/.file/id=logo.png", "docs/photos/.file/id=logo.png"), ("photos%2F.file/id=logo.png", "docs/photos%2F.file/id=logo.png"),
         ]
         for (index, file) in files.enumerated() { try write(png(width: index + 1), to: file.1) }
         try write(png(width: 93), to: "docs/a/b.png") // not the one meant by a%2Fb.png
@@ -47,9 +48,11 @@ final class LocalImageTests: XCTestCase {
     func testAnAddressWithVeryManySlashesIsNoProblem() async throws {
         try write(png(width: 7), to: "a.png")
         let slashes = String(repeating: "/", count: 200_000), folders = String(repeating: "x/", count: 100_000)
-        for address in ["a.png?" + slashes, "a.png#" + slashes, "https://127.0.0.1/" + folders, folders + String(repeating: "../", count: 100_000) + "a.png"] {
+        for (address, isShown) in [("a.png?" + slashes, true), ("a.png#" + slashes, true), ("https://127.0.0.1/" + folders, false),
+                                   (folders + String(repeating: "../", count: 100_000) + "a.png", true)] {
             let page = PageHost(markdown: "start", baseDirectory: folder)
             try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+            try await page.settle()
             let length = try await page.webView.callAsyncJavaScript("""
                 let longest = 0;
                 const { URL } = window;
@@ -59,7 +62,11 @@ final class LocalImageTests: XCTestCase {
                 return longest;
                 """, arguments: ["address": address], contentWorld: .page) as? Int
             XCTAssertLessThan(length ?? .max, 100_000, String(address.prefix(20)))
-            if address.hasPrefix("a") { try await waitForWidths([7], on: page) }
+            XCTAssertEqual((length ?? 0) > 0, isShown, "Only addresses that can be local are worked out, because others can hold a whole picture")
+            if isShown { try await waitForWidths([7], on: page) }
+            let source = try await page.evaluate("document.querySelector('#content img').getAttribute('src')") as? String
+            XCTAssertEqual(source == address, !isShown)
+            XCTAssertLessThan(source?.count ?? .max, address.count + 100, "WebKit refuses very long addresses")
         }
     }
 
@@ -94,10 +101,60 @@ final class LocalImageTests: XCTestCase {
         try await waitForWidths([7], on: PageHost(markdown: "![](\(folder.path(percentEncoded: true))a.png)"))
     }
 
-    func testImagesAreShownIfTheAddressOfTheFolderNamesThisComputer() async throws {
+    func testTheAddressOfTheFolderCanBeWrittenInOtherWays() async throws {
         try write(png(width: 7), to: "a.png")
-        let address = folder.absoluteString.replacingOccurrences(of: "file://", with: "file://localhost")
-        try await waitForWidths([7], on: PageHost(markdown: "![](a.png)", baseDirectory: URL(string: address)))
+        let path = folder.path(percentEncoded: true)
+        for start in ["file://localhost", "file://%6cocalHost", "FILE://", "file:"] {
+            try await waitForWidths([7], on: PageHost(markdown: "![](a.png)", baseDirectory: try XCTUnwrap(URL(string: start + path))))
+        }
+    }
+
+    /// The bridge works addresses out in folders with a made-up name.
+    func testAnAddressCanHaveTheMadeUpName() async throws {
+        for (index, name) in ["made-up0.5", "made-up0.25"].enumerated() { try write(png(width: index + 1), to: name + "/a.png") }
+        try write(png(width: 3), to: "a.png")
+        let page = PageHost(markdown: "start", baseDirectory: folder)
+        try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+        try await page.settle()
+        let markdown = ["made-up0.5/a.png", "made-up0.25/a.png", "a.png?made-up0.5/made-up0.25/"].map { "![](\($0))" }.joined(separator: " ")
+        try await page.webView.callAsyncJavaScript("let calls = 0; Math.random = () => [0.5, 0.25, 0.125][calls++ % 3]; render(markdown)", arguments: ["markdown": markdown], contentWorld: .page)
+        try await waitForWidths([1, 2, 3], on: page)
+    }
+
+    /// WebKit writes the name of a server in small letters, so it can become the made-up one.
+    func testAServerCanHaveTheMadeUpName() async throws {
+        let page = PageHost(markdown: "start", baseDirectory: folder)
+        try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+        try await page.settle()
+        let source = try await page.webView.callAsyncJavaScript("""
+            Math.random = () => 2 ** -24;
+            render('![](//MADE-UP5.960464477539063E-8/a.png)');
+            return document.querySelector('#content img').getAttribute('src');
+            """, contentWorld: .page) as? String
+        XCTAssertEqual(source, "local-image:///?file%3A%2F%2Fmade-up5.960464477539063e-8%2Fa.png")
+    }
+
+    /// Such an address would start at the folder that the app was started in.
+    func testAnAddressWithoutAWholePathIsNotRead() throws {
+        let images = LocalImages(folder: folder)
+        var opened: [String] = []
+        images.openFile = { opened.append($0); return -1 }
+        try write(png(width: 7), to: "a.png")
+        let here = FileManager.default.currentDirectoryPath
+        defer { FileManager.default.changeCurrentDirectoryPath(here) }
+        XCTAssertTrue(FileManager.default.changeCurrentDirectoryPath(folder.path))
+        XCTAssertNil(images.open(try address(of: "file:a.png")))
+        XCTAssertEqual(opened, [])
+    }
+
+    /// This Mac can have a file at the same path.
+    func testNothingIsReadHereForAFolderOnAServer() throws {
+        try write(png(width: 7), to: "a.png")
+        for host in ["server", "user@localhost", "localhost:80"] {
+            let images = LocalImages(folder: try XCTUnwrap(URL(string: "file://" + host + folder.path(percentEncoded: true))))
+            XCTAssertNil(images.open(try address(of: "a.png")), host)
+        }
+        XCTAssertNotNil(LocalImages(folder: folder).open(try address(of: "a.png")))
     }
 
     func testAddressOfAWebImageStaysAsItIs() async throws {
@@ -109,19 +166,19 @@ final class LocalImageTests: XCTestCase {
 
     func testAnInvalidAddressDoesNotStopTheRest() async throws {
         try write(png(width: 7), to: "a.png")
-        let page = PageHost(markdown: "![](http://[/b.png)\n\n![](a.png)", baseDirectory: folder)
+        let page = PageHost(markdown: "![](//[/b.png)\n\n![](a.png)", baseDirectory: folder)
         try await waitForWidths([7], on: page)
         let address = try await page.evaluate("document.querySelector('#content img').getAttribute('src')") as? String
-        XCTAssertEqual(address, "http://%5B/b.png")
+        XCTAssertEqual(address, "//%5B/b.png")
     }
 
     /// A style in a diagram could find it there and tell a web server.
     func testThePageDoesNotSayWhereTheDocumentIs() async throws {
-        let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c) ![](\u{F6}.png?v=1) ![](o\u{308}.png)", baseDirectory: folder)
-        try await page.wait(until: "document.querySelectorAll('#content img').length === 6", timeout: 60)
+        let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c) ![](\u{F6}.png?v=1) ![](o\u{308}.png) ![](d.png?) ![](d.png#) ![](d.svg?#e?f) ![](e.png?') ![](e.png?%27)", baseDirectory: folder)
+        try await page.wait(until: "document.querySelectorAll('#content img').length === 11", timeout: 60)
         let addresses = try await page.evaluate("Array.from(document.querySelectorAll('#content img'), image => image.getAttribute('src'))") as? [String]
-        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "%23c#c", "%25C3%25B6.png%3Fv%3D1", "o%25CC%2588.png"].map { "local-image:///?.%2F" + $0 })
-        let html = try await page.evaluate("document.body.innerHTML") as? String
+        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "#c", "%25C3%25B6.png?v=1", "o%25CC%2588.png", "d.png?", "d.png#", "d.svg?#e?f", "e.png?'", "e.png?%27"].map { "local-image:///?.%2F" + $0 })
+        let html = try await page.evaluate("document.documentElement.outerHTML") as? String
         let id = try XCTUnwrap(folder.lastPathComponent.split(separator: " ").last)
         XCTAssertEqual(html?.contains(id), false, html ?? "nil")
     }
@@ -147,30 +204,43 @@ final class LocalImageTests: XCTestCase {
         XCTAssertEqual(opened, [])
         XCTAssertEqual(images.open(try address(of: "a.png"))?.type, .png)
         XCTAssertEqual(opened, [folder.path + "/a.png"])
+        // Some volumes tell the two spellings of ö apart. Swift does not, so compare the bytes.
+        for name in ["\u{F6}.png", "o\u{308}.png"] {
+            try write(png(width: 7), to: name)
+            XCTAssertNotNil(images.open(try address(of: XCTUnwrap(name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)))))
+            XCTAssertEqual(opened.last.map { Array($0.utf8) }, Array((folder.path + "/" + name).utf8))
+        }
     }
 
     func testAFileThatIsReplacedByAPipeJustBeforeItIsOpenedIsClosedAgain() throws {
         try write(png(width: 7), to: "a.png")
-        let pipe = folder.path + "/pipe", images = LocalImages(folder: folder), openFile = images.openFile
+        let pipe = folder.path + "/pipe", images = LocalImages(folder: folder)
         XCTAssertEqual(mkfifo(pipe, 0o600), 0)
         var descriptor: Int32 = -1
         images.openFile = { _ in
-            descriptor = openFile(pipe)
+            descriptor = Darwin.open(pipe, O_RDONLY | O_NONBLOCK)
             return descriptor
         }
         XCTAssertNil(images.open(try address(of: "a.png")))
         XCTAssertGreaterThanOrEqual(descriptor, 0)
-        XCTAssertEqual(Darwin.open(pipe, O_WRONLY | O_NONBLOCK), -1, "Something still has the pipe open for reading")
-        XCTAssertEqual(errno, ENXIO)
+        let writer = Darwin.open(pipe, O_WRONLY | O_NONBLOCK), error = errno
+        XCTAssertEqual(writer, -1, "Something still has the pipe open for reading")
+        XCTAssertEqual(error, ENXIO)
     }
 
-    func testAFileReferenceCountsAsTheFileItStandsFor() throws {
+    /// It stands for one file, but that file can move and leave its path to another one before it is opened.
+    func testAFileReferenceIsNotRead() throws {
         try write(png(width: 7), to: "a.png")
-        try write(png(width: 7), to: "secret")
-        for (name, isImage) in [("a.png", true), ("secret", false)] {
-            let file = CFURLCreateFileReferenceURL(nil, folder.appendingPathComponent(name) as CFURL, nil)?.takeRetainedValue()
-            let reference = CFURLGetString(try XCTUnwrap(file)) as String
-            XCTAssertEqual(LocalImages(folder: folder).open(try address(of: reference)) != nil, isImage, name)
+        let file = CFURLCreateFileReferenceURL(nil, folder.appendingPathComponent("a.png") as CFURL, nil)?.takeRetainedValue()
+        let reference = CFURLGetString(try XCTUnwrap(file)) as String
+        let path = try XCTUnwrap(URLComponents(string: reference)?.percentEncodedPath)
+        let up = String(repeating: "../", count: folder.pathComponents.count - 1)
+        for text in [reference, "FILE://localhost" + path, path, up + path.dropFirst(), reference + "#\u{F6}", reference.replacingOccurrences(of: ".file", with: "%2Efile")] {
+            let images = LocalImages(folder: folder)
+            var opened: [String] = []
+            images.openFile = { opened.append($0); return -1 }
+            XCTAssertNil(images.open(try address(of: text)))
+            XCTAssertEqual(opened, [], text)
         }
     }
 
@@ -192,7 +262,26 @@ final class LocalImageTests: XCTestCase {
         XCTAssertEqual(answers.events, ["image/png", "1000000 bytes", "1000000 bytes", "500000 bytes", "end"])
         XCTAssertEqual(answers.data, data)
         XCTAssertEqual(answers.opened, ["away from the main thread"])
-        XCTAssertEqual(answers.read, Array(repeating: "away from the main thread", count: 4))
+        XCTAssertEqual(answers.read, Array(repeating: "away from the main thread", count: 3))
+    }
+
+    func testAFileThatKeepsGrowingIsReadUpToTheSizeItHad() async throws {
+        try write(Data(count: 1_500_000), to: "growing.png")
+        let writer = try FileHandle(forWritingTo: folder.appendingPathComponent("growing.png"))
+        try writer.seekToEnd()
+        var parts = 0
+        let answers = try await request("growing.png", beforeReading: {
+            parts += 1
+            if parts < 10 { try writer.write(contentsOf: Data(count: 1_000_000)) }
+        })
+        XCTAssertEqual(answers.events, ["image/png", "1000000 bytes", "500000 bytes", "end"])
+    }
+
+    func testAFileThatShrinksEndsEarly() async throws {
+        try write(Data(count: 2_500_000), to: "shrinking.png")
+        let path = folder.path + "/shrinking.png"
+        let answers = try await request("shrinking.png", beforeReading: { XCTAssertEqual(truncate(path, 1_200_000), 0) })
+        XCTAssertEqual(answers.events, ["image/png", "1000000 bytes", "200000 bytes", "end"])
     }
 
     func testAMissingImageIsReported() async throws {
@@ -208,7 +297,7 @@ final class LocalImageTests: XCTestCase {
             let answers = try await request("large.png", stopAfter: count)
             XCTAssertEqual(answers.events, Array(all.prefix(count)))
             XCTAssertEqual(answers.opened, count == 0 ? [] : ["away from the main thread"])
-            XCTAssertEqual(answers.read.count, count, "At most one more part")
+            XCTAssertEqual(answers.read.count, min(count, 3), "At most one more part")
         }
         for opens in [true, false] {
             let answers = try await request("large.png", stopWhileOpening: opens)
@@ -241,7 +330,8 @@ final class LocalImageTests: XCTestCase {
     }
 
     /// Asks for an image as WebKit does, and returns the answers when the app has let go of the request.
-    private func request(_ name: String, stopAfter count: Int? = nil, stopWhileOpening opens: Bool? = nil) async throws -> Answers {
+    private func request(_ name: String, stopAfter count: Int? = nil, stopWhileOpening opens: Bool? = nil,
+                         beforeReading: @escaping () throws -> Void = {}) async throws -> Answers {
         let images = LocalImages(folder: folder), webView = WKWebView(), answers = Answers()
         let openFile = images.openFile, readPart = images.readPart
         func thread() -> String { Thread.isMainThread ? "on the main thread" : "away from the main thread" }
@@ -254,7 +344,8 @@ final class LocalImageTests: XCTestCase {
         }
         images.readPart = {
             answers.read.append(thread())
-            return try readPart($0)
+            try beforeReading()
+            return try readPart($0, $1)
         }
         do {
             let task = RecordingTask(try address(of: name), answers)

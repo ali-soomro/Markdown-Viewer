@@ -93,19 +93,24 @@
 
   // The app reads local images for the page, see LocalImages.swift. It gets addresses that start at the document's folder,
   // because styles in a diagram can read what is in the page, and should not learn where that is. So WebKit works them out
-  // for made-up folders with a name that no document can know, and this counts how many of them are left.
-  const madeUp = 'made-up' + Math.random() + '/';
+  // for made-up folders with a name that is not in the address, and this counts how many of them are left.
   function localImage(address) {
+    if (/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(address)) return address; // It can hold a whole picture.
+    const end = address.search(/[?#]|$/), file = address.slice(0, end);
     // It cannot climb higher than it has parts, and no real path has as many parts as 1024.
-    const depth = Math.min(address.split(/[?#]/, 1)[0].split(/[/\\]/).length, 1024);
-    let url;
+    let depth = 1;
+    for (let i = 0; i < file.length && depth < 1024; i++) if (file[i] === '/' || file[i] === '\\') depth++;
+    let madeUp, url;
+    do madeUp = 'made-up' + Math.random(); while (file.includes(madeUp));
+    madeUp += '/';
     try {
-      url = new URL(address, 'file:///' + madeUp.repeat(depth));
+      url = new URL(file, 'file:///' + madeUp.repeat(depth));
     } catch { return address; }
     if (url.protocol !== 'file:') return address;
-    const parts = url.href.split(madeUp);
+    const parts = url.pathname.split(madeUp); // not the name of a server, which can be the made-up one in capitals
     const path = parts.length > 1 ? './' + '../'.repeat(depth - parts.length + 1) + parts.at(-1) : url.href;
-    return 'local-image:///?' + encodeURIComponent(path) + url.hash; // The part after "#" can choose a part of an SVG.
+    // With another "?v=2" WebKit loads the image again, and the part after "#" can choose a part of an SVG.
+    return 'local-image:///?' + encodeURIComponent(path) + address.slice(end);
   }
 
   const imageElement = md.renderer.rules.image;
@@ -188,42 +193,171 @@
   }
 
   let endlessDiagramsRefused = null;
-  let diagramCount = 0; // over all renders, because one can start before the last one is done
+  // Mermaid draws one diagram after the other. They wait here and not there, so that outdated ones can be left out.
+  let lastDrawing = Promise.resolve();
+  function inTurn(draw) {
+    const drawing = lastDrawing.then(draw);
+    lastDrawing = drawing.catch(() => {});
+    return drawing;
+  }
+
+  // Over all renders, because one can start before the last one is done. The ids have a capital letter, unlike those of
+  // headings, because Mermaid looks for them in the whole page.
+  let diagramCount = 0;
   async function renderMermaid(root) {
-    if (!window.mermaid) return;
+    if (!window.mermaid) return keepInPlace(null);
     if (!mermaidInitialized) ensureMermaid();
     const blocks = root.querySelectorAll('pre.mermaid-src');
     for (const block of blocks) {
       const src = block.textContent;
-      const id = 'mermaid-' + (++diagramCount) + '-' + Math.floor(performance.now());
+      const id = 'Mermaid-' + (++diagramCount) + '-' + Math.floor(performance.now());
       const container = document.createElement('div');
       container.className = 'mermaid';
+      // Mermaid draws here and waits for all pictures in the diagram. Nobody sees it, so no key should lead to its links,
+      // and pictures that only load when they are visible have to load at once.
+      const drawing = document.createElement('div');
+      drawing.className = 'diagram-drawing';
+      drawing.inert = true;
+      new MutationObserver(() => drawing.querySelectorAll('img[loading]').forEach(picture => { picture.loading = 'eager'; }))
+        .observe(drawing, { childList: true, subtree: true });
+      document.body.append(drawing);
       try {
         await (endlessDiagramsRefused ??= refuseEndlessDiagrams());
-        const { svg } = await window.mermaid.render(id, src);
-        container.innerHTML = svg;
+        const diagram = await inTurn(() => block.isConnected && window.mermaid.render(id, src, drawing));
+        if (!diagram) return; // The document was rendered again.
+        container.innerHTML = diagram.svg;
       } catch (e) {
-        // Mermaid leaves the element it was drawing in, and maybe a graphic for measuring text or its element "cy", at
-        // the end of the page. It may already draw the next diagram there, but in another element, and it needs the
-        // other two only within a single step. The page itself has nothing but the document in its body.
-        document.querySelectorAll('body > #d' + id + ', body > svg, body > #cy').forEach(element => element.remove());
+        // Mermaid can leave a graphic for measuring text or its element "cy" at the end of the page. It needs them only
+        // within a single step, so another diagram does not miss them. The page itself has nothing but the document there.
+        document.querySelectorAll('body > svg, body > #cy').forEach(element => element.remove());
         container.innerHTML = '<pre class="mermaid-error">Mermaid error: ' + escapeHtml(String(e && e.message || e)) + '</pre>';
+      } finally {
+        drawing.remove();
       }
+      if (!block.isConnected) return; // the document was rendered again, and "reading" belongs to the new one
+      if (reading?.y !== window.scrollY) keepInPlace(null); // the reader has scrolled
+      if (reading?.block === block) reading.block = container;
       block.replaceWith(container);
+      if (reading) scrollToReading();
     }
+    keepInPlace(null);
   }
 
-  let pendingRestore = 0;
+  let blockTexts = []; // what each block is compared by, before diagrams are drawn
+  let itemTexts = new Map(); // the part of that for each list item
+  // Until all diagrams are drawn: the block that stays and its distance from the top of the window, or else the share of the
+  // page above the window, and the scroll position.
+  let reading = null;
+  function keepInPlace(newReading) {
+    reading = newReading;
+    // Newer versions of WebKit scroll by themselves to keep a text in place, which would look as if the reader had.
+    document.documentElement.style.overflowAnchor = reading ? 'none' : '';
+  }
+
+  // Lists and tables can be long, so each item and each row is a block. Labels in diagrams can have them too.
+  function currentBlocks() {
+    const el = document.getElementById('content');
+    return Array.from(el.querySelectorAll(':scope > :not(ul, ol, table), :is(li, tr):not(.mermaid *)'));
+  }
+
+  // The top and the end of the page stay the top and the end. Elsewhere, the first visible block that is also in the new
+  // document stays where it is. Without one, the share of the page above the window stays the same.
   function preserveScroll(fn) {
     const y = window.scrollY;
-    const max = document.documentElement.scrollHeight - window.innerHeight;
-    const ratio = max > 0 ? y / max : 0;
+    const max = endOfPage();
+    const isAtTop = y <= 0, isAtEnd = !isAtTop && y >= max - 1;
+    // While diagrams are drawn, their short source can leave the block above the window, and the window at an end of the
+    // page, only for now.
+    const isWaiting = reading?.block && reading.y === y && (reading.top < 0 || isAtEnd || max <= 0);
+    const share = isAtTop ? 0 : isAtEnd ? 1 : y / max;
+    const oldBlocks = currentBlocks(), oldTexts = blockTexts;
+    const visible = oldBlocks.map((block, index) => ({ index, rect: placeOf(block) }))
+      .filter(({ rect }) => !isAtTop && !isAtEnd && rect.bottom >= 1 && rect.top <= document.documentElement.clientHeight - 1);
+    if (isWaiting) {
+      visible.unshift({ index: oldBlocks.indexOf(reading.block), rect: { top: reading.top } });
+    }
     fn();
-    cancelAnimationFrame(pendingRestore);
-    pendingRestore = requestAnimationFrame(() => {
-      const newMax = document.documentElement.scrollHeight - window.innerHeight;
-      window.scrollTo(0, Math.round(ratio * newMax));
-    });
+    const newBlocks = currentBlocks();
+    blockTexts = newBlocks.map(textToCompare);
+    const newIndex = blockFinder(oldTexts, blockTexts);
+    const kept = visible.find(({ index }) => newIndex(index) >= 0);
+    keepInPlace(kept ? { block: newBlocks[newIndex(kept.index)], top: kept.rect.top } : { share });
+    scrollToReading();
+  }
+
+  // An item ends where the first list in it begins, because the items of that are blocks too.
+  function placeOf(block) {
+    const { top, bottom } = block.getBoundingClientRect();
+    const list = block.matches('li') && block.querySelector(':is(ul, ol):not(.mermaid *)');
+    return { top, bottom: list ? list.getBoundingClientRect().top : bottom };
+  }
+
+  // Unlike the height of the window, this leaves out a scroll bar that is always shown.
+  function endOfPage() {
+    return document.documentElement.scrollHeight - document.documentElement.clientHeight;
+  }
+
+  // The HTML of a block, but without the number in the id of a repeated heading, which changes with the headings above it.
+  // Only headings have ids. Lists and tables are no blocks, so each item tells the kind of its list, and the first one that
+  // a list begins there.
+  function textToCompare(block) {
+    if (block.matches('li')) return [block.parentElement.tagName, !block.previousElementSibling, itemTexts.get(block)].join();
+    const copy = block.cloneNode(true);
+    for (const heading of [copy, ...copy.querySelectorAll('[id]')]) heading.removeAttribute('id');
+    return copy.outerHTML;
+  }
+
+  // The parts of a list item without the lists directly in it, whose items are blocks too. This takes them from the parsed
+  // Markdown, because the line breaks in the HTML depend on these lists.
+  function itemText(tokens, start) {
+    const level = tokens[start].level + 1;
+    let text = '', isInList = false;
+    for (let i = start + 1; tokens[i].level >= level; i++) {
+      const token = tokens[i];
+      if (token.level === level && /^(bullet|ordered)_list_/.test(token.type)) isInList = token.nesting > 0;
+      else if (isInList) continue;
+      else if (token.hidden) text += token.nesting < 0 ? '\0' : ''; // a paragraph without <p>, which a list can split
+      else if (token.type === 'inline') {
+        for (const part of token.children) text += part.type === 'softbreak' ? '\0' : md.renderer.renderInline([part], md.options, {});
+      }
+      else if (token.type === 'fence') { // without the colors, which would take time
+        const language = md.utils.unescapeAll(token.info).trim().split(/\s/)[0];
+        // HTML leaves out a line break at the start of the source of a diagram.
+        if (language === 'mermaid') text += JSON.stringify([language, token.content.replace(/^\n/, '')]);
+        else text += JSON.stringify([hljs.getLanguage(language) ? language : '', token.content]);
+      }
+      else if (token.type === 'html_block') continue; // only a line break after a footnote, see above
+      else if (token.type === 'heading_open') text += '<' + token.tag + '>';
+      else text += md.renderer.render([token], md.options, {});
+    }
+    return text;
+  }
+
+  // Finds the new index of an old block. The end of the document comes first, because all text after a block that is
+  // unchanged from there on is the same too. Between two changes, only text that occurs once can be recognized.
+  function blockFinder(old, now) {
+    let start = 0, end = 0;
+    while (start < old.length && old[start] === now[start]) start++;
+    while (end < old.length && old[old.length - 1 - end] === now[now.length - 1 - end]) end++;
+    const oldPlaces = placesOfUnique(old), newPlaces = placesOfUnique(now);
+    return index => {
+      if (index >= old.length - end) return index + now.length - old.length;
+      if (index < start) return index;
+      return oldPlaces.get(old[index]) >= 0 ? newPlaces.get(old[index]) : -1;
+    };
+  }
+
+  function placesOfUnique(list) {
+    const places = new Map();
+    list.forEach((block, index) => places.set(block, places.has(block) ? -1 : index));
+    return places;
+  }
+
+  function scrollToReading() {
+    const { block, top, share } = reading;
+    const y = block ? window.scrollY + block.getBoundingClientRect().top - top : share * endOfPage();
+    window.scrollTo(window.scrollX, Math.round(y));
+    reading.y = window.scrollY;
   }
 
   // The page has the address of the document's folder, so WebKit would follow a link such as "#setup" to that folder.
@@ -243,14 +377,20 @@
     const heading = Array.from(headings).find(h => h.id !== '' && h.id === id);
     const isTop = id === '' || id.toLowerCase() === 'top';
     if (!heading && !isTop) return;
-    cancelAnimationFrame(pendingRestore);
+    keepInPlace(null);
     if (heading) heading.scrollIntoView(); else window.scrollTo(0, 0);
   }
 
   window.render = function (markdown) {
     const el = document.getElementById('content');
     preserveScroll(() => {
-      el.innerHTML = md.render(markdown || '');
+      const env = {}, tokens = md.parse(markdown || '', env);
+      el.innerHTML = md.renderer.render(tokens, md.options, env);
+      const items = el.querySelectorAll('li');
+      itemTexts = new Map();
+      tokens.forEach((token, i) => {
+        if (token.type === 'list_item_open') itemTexts.set(items[itemTexts.size], itemText(tokens, i));
+      });
     });
     renderMermaid(el);
   };
