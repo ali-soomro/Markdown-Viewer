@@ -132,7 +132,6 @@ final class ScriptInjectionTests: XCTestCase {
             for _ in 0..<500 where coordinator.decisions.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
             try await Task.sleep(nanoseconds: 500_000_000) // An allowed navigation shows its page only a while after.
             XCTAssertEqual(coordinator.decisions.first?.policy, .allow, "The template")
-            XCTAssertEqual(coordinator.policyForASecondLoad, .cancel, "Asked before the template was loaded")
             let redirects = coordinator.decisions.dropFirst()
             XCTAssertFalse(redirects.isEmpty, "Nothing tried to redirect, so this proves nothing")
             for redirect in redirects {
@@ -143,6 +142,18 @@ final class ScriptInjectionTests: XCTestCase {
             XCTAssertLessThanOrEqual(coordinator.renders, 2, "Once when the page is ready, and once when it has loaded")
             try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
         }
+    }
+
+    func testAnotherLoadIsRefusedWhileTheTemplateIsLoading() async throws {
+        let coordinator = RecordingCoordinator()
+        coordinator.firstFrame = "http://127.0.0.1/"
+        let page = PageHost(WebView(markdown: "start", baseDirectory: nil, newCoordinator: { coordinator }))
+        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 30)
+        for _ in 0..<500 where coordinator.decisionsBeforeFinish == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(coordinator.decisionsBeforeFinish, 2, "The other load came too late, so this proves nothing")
+        XCTAssertEqual(coordinator.decisions.map(\.policy), [.allow, .cancel])
+        XCTAssertEqual(coordinator.decisions.last?.url?.absoluteString, coordinator.firstFrame)
+        XCTAssertEqual(coordinator.commits, 1, "Only the template")
     }
 
     /// The first render can come before loading has finished, so that must not matter.
@@ -213,10 +224,12 @@ final class ScriptInjectionTests: XCTestCase {
             A->>B: hello
         ```
         """)
-        try await page.wait(until: "document.querySelectorAll('#content .mermaid svg').length === 2")
-        // The diagram's own <style> must still apply: its text is not left at the page's font size/black boxes.
-        let fill = try await page.evaluate("getComputedStyle(document.querySelector('#content .mermaid .node rect')).fill") as? String
-        XCTAssertNotEqual(fill, "rgb(0, 0, 0)")
+        // The diagram's own <style> must still apply: without it, its boxes are black. Both in one look at the page,
+        // which can be rendered again at any moment while it starts.
+        try await page.wait(until: """
+            document.querySelectorAll('#content .mermaid svg').length === 2
+              && !['', 'rgb(0, 0, 0)'].includes(getComputedStyle(document.querySelector('#content .mermaid .node rect')).fill)
+            """)
     }
 
     func testCodeIsColoredInLightAndDarkMode() async throws {

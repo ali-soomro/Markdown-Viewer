@@ -67,8 +67,19 @@ final class RecordingCoordinator: WebView.Coordinator {
     private(set) var decisions: [(url: URL?, policy: WKNavigationActionPolicy)] = []
     private(set) var commits = 0
     private(set) var renders = 0
-    /// What the coordinator says to another load at the moment it has allowed the first one.
-    private(set) var policyForASecondLoad: WKNavigationActionPolicy?
+    /// How many decisions were made before the template had finished loading.
+    private(set) var decisionsBeforeFinish: Int?
+    /// The address of a frame that is there before anything else in the page, which cannot finish loading without it.
+    var firstFrame: String?
+
+    override weak var webView: WKWebView? {
+        didSet {
+            guard let firstFrame else { return }
+            let source = "{ const f = document.createElement('iframe'); f.src = '\(firstFrame)'; document.documentElement.append(f); }"
+            webView?.configuration.userContentController.addUserScript(
+                WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+    }
 
     override func flush() {
         renders += 1
@@ -80,9 +91,11 @@ final class RecordingCoordinator: WebView.Coordinator {
             self.decisions.append((navigationAction.request.url, policy))
             decisionHandler(policy)
         }
-        if decisions.count == 1 {
-            super.webView(webView, decidePolicyFor: navigationAction) { self.policyForASecondLoad = $0 }
-        }
+    }
+
+    override func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if decisionsBeforeFinish == nil { decisionsBeforeFinish = decisions.count }
+        super.webView(webView, didFinish: navigation)
     }
 
     @objc func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { commits += 1 }
