@@ -61,8 +61,10 @@ final class LocalImageTests: XCTestCase {
                 return longest;
                 """, arguments: ["address": address], contentWorld: .page) as? Int
             XCTAssertLessThan(length ?? .max, 100_000, String(address.prefix(20)))
-            XCTAssertGreaterThan(length ?? 0, 0, "It should have been worked out here")
+            XCTAssertEqual((length ?? 0) > 0, isShown, "Only addresses that can be local are worked out, because others can hold a whole picture")
             if isShown { try await waitForWidths([7], on: page) }
+            let source = try await page.evaluate("document.querySelector('#content img').getAttribute('src')") as? String
+            XCTAssertEqual(source == address, !isShown)
         }
     }
 

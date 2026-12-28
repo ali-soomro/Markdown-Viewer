@@ -96,8 +96,12 @@
   // for made-up folders with a name that no document can know, and this counts how many of them are left.
   const madeUp = 'made-up' + Math.random() + '/';
   function localImage(address) {
+    if (/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(address)) return address; // It can hold a whole picture.
     // It cannot climb higher than it has parts, and no real path has as many parts as 1024.
-    const depth = Math.min(address.split(/[?#]/, 1)[0].split(/[/\\]/).length, 1024);
+    let depth = 1;
+    for (let i = 0; i < address.length && depth < 1024 && address[i] !== '?' && address[i] !== '#'; i++) {
+      if (address[i] === '/' || address[i] === '\\') depth++;
+    }
     let url;
     try {
       url = new URL(address, 'file:///' + madeUp.repeat(depth));
