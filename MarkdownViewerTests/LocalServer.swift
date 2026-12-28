@@ -40,14 +40,23 @@ final class LocalServer: @unchecked Sendable {
 
     private func answer(_ connection: NWConnection) {
         connection.start(queue: queue)
+        readRequest(on: connection, after: Data())
+    }
+
+    /// Answers once the headers are complete. They may arrive in pieces.
+    private func readRequest(on connection: NWConnection, after start: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
-            guard let self, let data, let first = data.first else { return connection.cancel() }
+            guard let self, let data else { return connection.cancel() }
+            let request = start + data
             // A TLS handshake starts with this byte.
-            guard first != 0x16 else {
+            guard request.first != 0x16 else {
                 self.received.append("https")
                 return connection.cancel()
             }
-            let words = String(decoding: data, as: UTF8.self).split(separator: " ")
+            guard request.range(of: Data("\r\n\r\n".utf8)) != nil else {
+                return self.readRequest(on: connection, after: request)
+            }
+            let words = String(decoding: request, as: UTF8.self).split(separator: " ")
             let path = words.count > 1 ? String(words[1]) : ""
             self.received.append(path)
             let file = self.files[path]
