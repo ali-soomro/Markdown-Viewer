@@ -24,6 +24,10 @@ final class FileWatcherTests: XCTestCase {
         try handle.truncate(atOffset: 1)
         try handle.close()
         try await wait { seen.last == "a" }
+        let old = try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? Int
+        try write("b") // of the same size
+        try await wait { seen.last == "b" }
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? Int, old, "The same file")
     }
 
     func testNoticesByItselfThatAFileOrFolderIsBack() async throws {
@@ -56,6 +60,7 @@ final class FileWatcherTests: XCTestCase {
 
     /// A busy computer can make a check late, so this tries again until three in a row are on time.
     func testChecksFourTimesASecond() async throws {
+        XCTAssertEqual(FileWatcher.interval, 0.25)
         for _ in 1...40 {
             let watcher = FileWatcher()
             let isDone = expectation(description: "Three checks")
@@ -263,6 +268,29 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(seen, ["é", "cafés"])
     }
 
+    /// As on a volume that stores times in whole seconds, if a file is edited twice within one.
+    func testAnEditThatLooksLikeNoneIsShownAtTheTenthCheck() async throws {
+        var info = stat()
+        info.st_mode = S_IFREG
+        info.st_size = 3
+        let version = FileVersion(file: info)
+        let watcher = FileWatcher()
+        var seen: [String] = []
+        watcher.steps.look = { _ in version }
+        watcher.steps.open = { path in
+            var opened = OpenFile(path: path)
+            if let version { opened?.version = version }
+            return opened
+        }
+        watcher.start(url: file, interval: 3600) { seen.append($0) }
+        await check(watcher, times: 2)
+        try write("two")
+        await check(watcher, times: 9)
+        XCTAssertEqual(seen, ["one"])
+        await check(watcher, times: 1)
+        XCTAssertEqual(seen, ["one", "two"])
+    }
+
     func testAnEmptyFileIsShownAfterTheNinthCheck() async throws {
         let watcher = FileWatcher()
         var seen: [String] = []
@@ -273,6 +301,9 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(seen, ["one"])
         await check(watcher, times: 1)
         XCTAssertEqual(seen, ["one", ""])
+        try write("two")
+        await check(watcher, times: 2)
+        XCTAssertEqual(seen, ["one", "", "two"])
     }
 
     func testAFileThatWasEmptyDuringTheReadIsNotRead() throws {

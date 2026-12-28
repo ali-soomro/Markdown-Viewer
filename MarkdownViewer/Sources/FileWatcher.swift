@@ -13,12 +13,13 @@ final class FileWatcher: ObservableObject {
         var decode: (Data) -> String = TextDecoder.decode
     }
 
+    static let interval: TimeInterval = 0.25
     var steps = Steps()
     private(set) var watch: Watch?
 
     deinit { stop() }
 
-    func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping (String) -> Void) {
+    func start(url: URL, interval: TimeInterval = FileWatcher.interval, onChange: @escaping (String) -> Void) {
         stop()
         watch = Watch(url: url, steps: steps, interval: interval, onChange: onChange)
     }
@@ -79,7 +80,7 @@ final class Watch {
 
 /// A file that stays the same one while it is read, whatever happens at its path.
 struct OpenFile {
-    let version: FileVersion
+    var version: FileVersion
     /// Nil if it cannot be read, or if it is emptied meanwhile.
     var read: () -> Data?
 
