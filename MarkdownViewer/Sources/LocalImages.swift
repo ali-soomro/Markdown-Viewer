@@ -1,0 +1,63 @@
+import UniformTypeIdentifiers
+import WebKit
+
+/// Reads local images for the page, because WebKit does not let the page read files. Their addresses are file
+/// addresses with another scheme, which the content security policy only allows for images.
+final class LocalImages: NSObject, WKURLSchemeHandler {
+    static let scheme = "local-image"
+    private(set) var running: Set<ObjectIdentifier> = []
+    /// Does not wait, even for a pipe. Tests write down what is opened.
+    var openFile: (String) -> Int32 = { Darwin.open($0, O_RDONLY | O_NONBLOCK) }
+
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let address = task.request.url else { return }
+        running.insert(ObjectIdentifier(task))
+        DispatchQueue.global(qos: .userInitiated).async { self.answer(task, for: address) }
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        running.remove(ObjectIdentifier(task))
+    }
+
+    private func answer(_ task: WKURLSchemeTask, for address: URL) {
+        guard ifRunning(task, {}) else { return } // Do not even open the file for a request that was stopped before.
+        do {
+            guard let (file, type) = open(address) else { throw URLError(.cannotOpenFile) }
+            let response = URLResponse(url: address, mimeType: type.preferredMIMEType, expectedContentLength: -1, textEncodingName: nil)
+            guard ifRunning(task, { task.didReceive(response) }) else { return }
+            while let part = try file.read(upToCount: 1_000_000), !part.isEmpty {
+                guard ifRunning(task, { task.didReceive(part) }) else { return }
+            }
+            ifRunning(task) { task.didFinish(); running.remove(ObjectIdentifier(task)) }
+        } catch {
+            ifRunning(task) { task.didFailWithError(error); running.remove(ObjectIdentifier(task)) }
+        }
+    }
+
+    /// WebKit raises an exception if a task gets an answer after it was stopped.
+    @discardableResult
+    private func ifRunning(_ task: WKURLSchemeTask, _ answer: () -> Void) -> Bool {
+        DispatchQueue.main.sync {
+            guard running.contains(ObjectIdentifier(task)) else { return false }
+            answer()
+            return true
+        }
+    }
+
+    /// Opens only regular files whose name is that of an image or a PDF, which WebKit shows as an image too.
+    func open(_ address: URL) -> (file: FileHandle, type: UTType)? {
+        guard address.absoluteString.hasPrefix("\(Self.scheme):///"),
+              let link = URL(string: "file" + address.absoluteString.dropFirst(Self.scheme.count)),
+              let type = UTType(filenameExtension: link.pathExtension), type.conforms(to: .image) || type == .pdf else { return nil }
+        // Opening alone can already disturb a device or a pipe, so look first. Then look again, as it may have been replaced.
+        var info = stat()
+        guard stat(link.path, &info) == 0, isRegularFile(info) else { return nil }
+        let descriptor = openFile(link.path)
+        guard descriptor >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        guard fstat(descriptor, &info) == 0, isRegularFile(info) else { return nil }
+        return (file, type)
+    }
+
+    private func isRegularFile(_ info: stat) -> Bool { info.st_mode & S_IFMT == S_IFREG }
+}

@@ -91,6 +91,15 @@
     });
   });
 
+  // The app reads local images for the page, see LocalImages.swift.
+  const imageElement = md.renderer.rules.image;
+  md.renderer.rules.image = function (tokens, index) {
+    const link = document.createElement('a');
+    link.href = tokens[index].attrGet('src');
+    if (link.protocol === 'file:') tokens[index].attrSet('src', link.href.replace('file:', 'local-image:'));
+    return imageElement.apply(this, arguments);
+  };
+
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }

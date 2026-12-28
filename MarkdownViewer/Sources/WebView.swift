@@ -20,6 +20,7 @@ struct WebView: NSViewRepresentable, Equatable {
         let userContent = WKUserContentController()
         userContent.add(context.coordinator, name: "ready")
         config.userContentController = userContent
+        config.setURLSchemeHandler(LocalImages(), forURLScheme: LocalImages.scheme)
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let webView = PageView(frame: .zero, configuration: config)
