@@ -341,12 +341,45 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(recovery.pages, 1)
     }
 
+    /// The page can only find that out when the diagram is done.
+    func testADiagramThatIsNotNeededAnyMoreIsNotPutIntoThePage() async throws {
+        let page = PageHost(markdown: "text")
+        try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+        try await page.settle()
+        try await page.evaluate("""
+            window.isUsed = false;
+            mermaid.render = () => new Promise(resolve => {
+              window.finish = () => { resolve({ get svg() { isUsed = true; return ''; } }); setTimeout(() => { window.isFinished = true; }); };
+            });
+            render('```mermaid\\ngraph TD; a\\n```'); 0
+            """)
+        for (script, condition) in [("document.body.remove()", "window.finish"), ("finish()", "document.body === null"), ("0", "window.isFinished")] {
+            try await page.wait(until: condition, timeout: 60)
+            try await page.evaluate(script + "; 0")
+        }
+        let isUsed = try await page.evaluate("isUsed") as? Bool
+        XCTAssertEqual(isUsed, false)
+    }
+
+    func testTheMenuOfAPageClosesWhenItsProcessEnds() async throws {
+        let page = open("text", in: old), menu = TrackedMenu()
+        try await waitUntilShown("text", from: old, on: page)
+        for _ in 1...3 { try await reportEnd(of: page, bringsNewPage: true) }
+        try page.webView.willOpenMenu(menu, with: rightClick())
+        XCTAssertFalse(menu.wasClosed)
+        try await reportEnd(of: page, bringsNewPage: false)
+        XCTAssertTrue(menu.wasClosed)
+    }
+
+    private func rightClick() throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                         context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
     func testTheMenuOfAnOldPageCloses() async throws {
         let page = open("text", in: old)
         try await waitUntilShown("text", from: old, on: page)
-        let webView = try page.webView, open = TrackedMenu(), late = TrackedMenu()
-        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-                                                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let webView = try page.webView, event = try rightClick(), open = TrackedMenu(), late = TrackedMenu()
         for menu in [open, late] { menu.addItem(withTitle: "Open Link", action: nil, keyEquivalent: "") }
         webView.willOpenMenu(open, with: event)
         XCTAssertFalse(open.wasClosed)

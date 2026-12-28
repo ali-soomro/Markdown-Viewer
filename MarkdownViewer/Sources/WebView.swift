@@ -135,6 +135,7 @@ struct WebView: NSViewRepresentable, Equatable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            (webView as? PageView)?.closeMenu()
             if !isRetired { recovery?.processEnded() }
         }
 
@@ -186,10 +187,13 @@ private final class PageView: WKWebView {
     private var keyboard: NSKeyValueObservation?
     private weak var openMenu: NSMenu?
 
+    /// It would stay on the screen, even without the page.
+    func closeMenu() { openMenu?.cancelTracking() }
+
     /// Takes the keyboard whenever nothing else in the window has it, for example when the page before this one is gone.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { openMenu?.cancelTracking() } // It would stay on the screen.
+        if window == nil { closeMenu() }
         keyboard = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
             DispatchQueue.main.async { // Something else may be about to get it.
                 guard let self, let window = self.window, window.firstResponder === window else { return }
