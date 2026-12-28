@@ -116,9 +116,9 @@ struct WebView: NSViewRepresentable, Equatable {
             isRetired = true
             images?.stopAll()
             guard let webView else { return }
+            webView.removeFromSuperview() // at once, because the rest has to wait for WebKit
             webView.stopLoading()
             webView.evaluateJavaScript("document.body?.remove()", completionHandler: nil) // also drawings that are under way
-            if let view = webView.window?.firstResponder as? NSView, view.isDescendant(of: webView) { webView.window?.makeFirstResponder(nil) }
         }
 
         /// Paths in the document start at its folder.
@@ -184,17 +184,13 @@ struct WebView: NSViewRepresentable, Equatable {
 
 private final class PageView: WKWebView {
     private var keyboard: NSKeyValueObservation?
-    private var isRetired: Bool { (navigationDelegate as? WebView.Coordinator)?.isRetired == true }
-
-    override var acceptsFirstResponder: Bool { !isRetired && super.acceptsFirstResponder }
-    override func becomeFirstResponder() -> Bool { !isRetired && super.becomeFirstResponder() }
 
     /// Takes the keyboard whenever nothing else in the window has it, for example when the page before this one is gone.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         keyboard = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
             DispatchQueue.main.async { // Something else may be about to get it.
-                guard let self, let window = self.window, window.firstResponder === window, !self.isRetired else { return }
+                guard let self, let window = self.window, window.firstResponder === window else { return }
                 window.makeFirstResponder(self)
             }
         }
