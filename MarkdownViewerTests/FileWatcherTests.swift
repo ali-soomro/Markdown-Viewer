@@ -217,6 +217,23 @@ final class FileWatcherTests: XCTestCase {
         }
     }
 
+    func testAFolderThatIsReplacedBetweenTwoChecksIsNoticed() async throws {
+        let watcher = FileWatcher()
+        var seen: [String] = []
+        watcher.start(url: file, interval: 3600) { seen.append($0) }
+        await check(watcher, times: 2)
+        let aside = folder.appendingPathExtension("old"), new = folder.appendingPathExtension("new")
+        defer { for url in [aside, new] { try? FileManager.default.removeItem(at: url) } }
+        try FileManager.default.createDirectory(at: new, withIntermediateDirectories: false)
+        try Data("two".utf8).write(to: new.appendingPathComponent("a.md"))
+        try FileManager.default.moveItem(at: folder, to: aside)
+        try FileManager.default.moveItem(at: new, to: folder)
+        await check(watcher, times: 2)
+        try write("three")
+        await check(watcher, times: 2)
+        XCTAssertEqual(seen, ["one", "two", "three"])
+    }
+
     func testAWaitingReportIsDroppedByStopAndByANewStart() async throws {
         let watcher = FileWatcher()
         var first = 0, second = 0
