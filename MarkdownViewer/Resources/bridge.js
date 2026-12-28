@@ -34,6 +34,21 @@
   const findLinks = md.linkify.match.bind(md.linkify);
   md.linkify.match = text => findLinks(text).filter(link => link.schema.endsWith(':') || /^www\./i.test(link.text));
 
+  md.block.ruler.before('table', 'front_matter', showFrontMatter);
+
+  // YAML at the very start of a file is shown as code. Markdown would make it a rule and a huge heading.
+  // A file can also start with a rule, so the first line that is not empty or a YAML comment must look like "key: value".
+  function showFrontMatter(state, startLine) {
+    if (startLine > 0) return false;
+    const found = /^\uFEFF?---[ \t]*\n([^]*?\n)(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(state.src);
+    if (!found || !/^(?:#[^\n]*\n(?:[ \t]*\n)*)*\p{L}[^\n]*:[ \t\n]/u.test(found[1]) || /\n[ \t]*\n$/.test(found[1])) return false;
+    const token = state.push('fence', 'code', 0);
+    token.info = 'yaml';
+    token.content = found[1];
+    state.line = found[1].split('\n').length + 1;
+    return true;
+  }
+
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
