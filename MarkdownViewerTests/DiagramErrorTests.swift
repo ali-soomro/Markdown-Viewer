@@ -8,7 +8,9 @@ final class DiagramErrorTests: XCTestCase {
         let invalid = ["graph TD\n  A[Open --> B",
                        // Mermaid notices these two mistakes only while it draws.
                        "stateDiagram-v2\n  state Parent {\n    [*] --> Child\n  }\n  Parent: First\n  Parent: Second",
-                       "---\nconfig:\n  fontSize: 0\n  sequence:\n    actorFontSize: 0\n---\nsequenceDiagram\n  participant A"]
+                       "---\nconfig:\n  fontSize: 0\n  sequence:\n    actorFontSize: 0\n---\nsequenceDiagram\n  participant A",
+                       // Mermaid takes the task of the first of these two diagrams for its own element "cy".
+                       "gantt\n  dateFormat YYYY-MM-DD\n  Task :cy, 2024-01-01, 1d\n```\n\n```mermaid\narchitecture-beta\n  junction a"]
         for diagram in invalid {
             let page = PageHost(markdown: "Edit 0\n\n" + fence(diagram))
             try await assertNothingOutsideTheDocument(on: page, edit: 0, showing: ".mermaid pre")
@@ -27,7 +29,7 @@ final class DiagramErrorTests: XCTestCase {
         try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
         // The page may still render "start" again, so this keeps hold of the quote that the diagram is in.
         try await page.evaluate("""
-            performance.now = () => 1234; // The ids of the diagrams contain the time.
+            performance.now = () => 1234; // The ids of the diagrams used to contain the time.
             window.render('```mermaid\\ngraph TD; A[Open\\n```');
             window.render('> # dmermaid-1-1234\\n> ```mermaid\\n> graph TD; A[Open]\\n> ```');
             window.__quote = document.querySelector('#content blockquote');

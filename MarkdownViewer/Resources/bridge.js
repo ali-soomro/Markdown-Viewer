@@ -130,15 +130,14 @@
   }
 
   let endlessDiagramsRefused = null;
-  let diagramCount = 0; // over all renders, so that no two diagrams get the same id
   async function renderMermaid(root) {
     if (!window.mermaid) return;
     if (!mermaidInitialized) ensureMermaid();
     const blocks = root.querySelectorAll('pre.mermaid-src');
     for (const block of blocks) {
       const src = block.textContent;
-      // Mermaid removes other elements with this id. The ids of headings have no capital letters.
-      const id = 'Mermaid-' + (++diagramCount) + '-' + Math.floor(performance.now());
+      // Mermaid removes other elements with this id, so it must not be one that another diagram or the document has.
+      const id = 'mermaid-' + Math.random().toString(36).slice(2);
       const container = document.createElement('div');
       container.className = 'mermaid';
       try {
@@ -146,10 +145,10 @@
         const { svg } = await window.mermaid.render(id, src);
         container.innerHTML = svg;
       } catch (e) {
-        // Mermaid leaves the element it was drawing in, and maybe a graphic for measuring text, at the end of the page.
-        // It may already draw the next diagram there, but in another element, and it measures text in a single step.
-        // The page itself has nothing but the document in its body, so all graphics there are Mermaid's.
-        document.querySelectorAll('body > #d' + id + ', body > svg').forEach(element => element.remove());
+        // Mermaid leaves the element it was drawing in, and maybe a graphic for measuring text or its element "cy", at
+        // the end of the page. It may already draw the next diagram there, but in another element, and it needs the
+        // other two only within a single step. The page itself has nothing but the document in its body.
+        document.querySelectorAll('body > #d' + id + ', body > svg, body > #cy').forEach(element => element.remove());
         container.innerHTML = '<pre class="mermaid-error">Mermaid error: ' + escapeHtml(String(e && e.message || e)) + '</pre>';
       }
       block.replaceWith(container);
