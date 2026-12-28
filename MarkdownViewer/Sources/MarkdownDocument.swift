@@ -32,10 +32,6 @@ final class MarkdownDocument: ReferenceFileDocument {
     func snapshot(contentType: UTType) throws -> Never { throw CocoaError(.fileWriteNoPermission) }
 
     func fileWrapper(snapshot: Never, configuration: WriteConfiguration) throws -> FileWrapper {}
-
-    func reload(_ newText: String) {
-        if !newText.hasSameScalars(as: text) { text = newText }
-    }
 }
 
 extension NSDocument {

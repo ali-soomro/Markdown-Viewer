@@ -58,28 +58,24 @@ final class FileWatcherTests: XCTestCase {
         }
     }
 
-    /// Five checks take a second and a quarter. A busy computer can make them late, so this has a wide range and tries again.
+    /// A busy computer can make checks late, so this has a wide range and tries again.
     func testChecksAboutFourTimesASecond() async throws {
         for _ in 1...20 {
             let watcher = FileWatcher()
             let isDone = expectation(description: "Five checks")
-            var checks = 0 // only used by the checks
-            var fifth: ContinuousClock.Instant?
+            var times = [ContinuousClock.now] // only used by the checks, until there are six
             watcher.steps.look = { _ in
-                checks += 1
-                if checks == 5 {
-                    fifth = ContinuousClock.now
-                    isDone.fulfill()
+                if times.count < 6 {
+                    times.append(ContinuousClock.now)
+                    if times.count == 6 { isDone.fulfill() }
                 }
                 return nil // Without a file there are no reports, which checks have to wait for.
             }
-            let start = ContinuousClock.now
             watcher.start(url: file) { _ in }
             await fulfillment(of: [isDone], timeout: 60)
             watcher.stop()
-            let time = try XCTUnwrap(fifth) - start
-            XCTAssertGreaterThan(time, .milliseconds(900))
-            if time < .milliseconds(1800) { return }
+            let waits = zip(times, times.dropFirst()).map { $1 - $0 }
+            if waits.allSatisfy({ (.milliseconds(150)...(.milliseconds(400))).contains($0) }) { return }
         }
         XCTFail("The checks never came in time")
     }
@@ -134,14 +130,19 @@ final class FileWatcherTests: XCTestCase {
 
     func testTheShownTextIsNotReported() async throws {
         let watcher = FileWatcher()
-        var seen: [String] = []
+        var seen: [String] = [], decoded: [String] = []
+        watcher.steps.decode = { data in
+            decoded.append(TextDecoder.decode(data))
+            return decoded.last ?? ""
+        }
         watcher.start(url: file, shown: "one", interval: 3600) { seen.append($0) }
         await check(watcher, times: 2)
         XCTAssertEqual(seen, [])
         for text in ["another", "another", "one"] {
-            try write(text)
+            try Data(text.utf8).write(to: file, options: .atomic) // This is always another file.
             await check(watcher, times: 2)
         }
+        XCTAssertEqual(decoded, ["one", "another", "another", "one"])
         XCTAssertEqual(seen, ["another", "one"])
     }
 
@@ -232,21 +233,21 @@ final class FileWatcherTests: XCTestCase {
 
     func testOnlyOneReportWaitsForABusyMainQueue() async throws {
         let watcher = FileWatcher()
-        var reports = 0, looks = 0
+        var reports: [String] = [], looks = 0
         watcher.steps.look = { path in
             looks += 1
             return FileVersion(path: path)
         }
-        watcher.start(url: file, interval: 3600) { _ in reports += 1 }
+        watcher.start(url: file, interval: 3600) { reports.append($0) }
         for text in ["two", "three", "four"] {
             try write(text)
             for _ in 1...3 { watcher.check() }
         }
         XCTAssertEqual(looks, 2, "Nobody looks at the file while a report waits")
         await reportsAreDone()
-        XCTAssertEqual(reports, 1)
+        XCTAssertEqual(reports, ["two"])
         await check(watcher, times: 2)
-        XCTAssertEqual(reports, 2, "The file has changed since the first report was due")
+        XCTAssertEqual(reports, ["two", "four"], "The file has changed since the first report was due")
 
         try write("the last text")
         for _ in 1...2 { watcher.check() }
@@ -254,9 +255,9 @@ final class FileWatcherTests: XCTestCase {
         for _ in 1...9 { watcher.check() }
         await reportsAreDone()
         await check(watcher, times: 8)
-        XCTAssertEqual(reports, 3, "The checks made while a report waited do not count")
+        XCTAssertEqual(reports, ["two", "four", "the last text"], "The checks made while a report waited do not count")
         await check(watcher, times: 1)
-        XCTAssertEqual(reports, 4)
+        XCTAssertEqual(reports.last, "")
     }
 
     func testAFileThatCannotBeOpenedOrReadIsTriedAgain() async throws {
