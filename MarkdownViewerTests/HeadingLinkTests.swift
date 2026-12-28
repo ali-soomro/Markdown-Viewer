@@ -7,7 +7,11 @@ final class HeadingLinkTests: XCTestCase {
 
     func testScrollsToTheHeading() async throws {
         let cases = [
+            ("#setup", "# Setup"),
             ("#setup", "## Setup"),
+            ("#setup", "### Setup"),
+            ("#setup", "#### Setup"),
+            ("#setup", "##### Setup"),
             ("#%73etup", "## Setup"),
             ("#über-uns", "## Über uns"),
             ("#%C3%BCber-uns", "## Über uns"),
@@ -56,8 +60,8 @@ final class HeadingLinkTests: XCTestCase {
         // Mermaid draws at the end of the page before the diagram gets its place.
         let whileDrawing = try await page.evaluate("""
             stopped = null;
-            document.body.append(Object.assign(document.createElement('a'), { href: '#setup' }));
-            document.body.lastChild.click();
+            document.body.append(Object.assign(document.createElement('div'), { id: 'content', innerHTML: '<a href="#setup">Go</a>' }));
+            document.body.lastChild.firstChild.click();
             [stopped, scrollY]
             """)
         XCTAssertEqual(whileDrawing as? [Int], [0, 0])
@@ -114,7 +118,7 @@ final class HeadingLinkTests: XCTestCase {
         try await page.evaluate("""
             var stopped = null;
             window.addEventListener('click', event => { stopped = event.defaultPrevented; event.preventDefault(); });
-            var lastHeading = () => Array.from(document.querySelectorAll('#content :is(h2, h6)')).pop();
+            var lastHeading = () => Array.from(document.querySelectorAll('#content :is(h1, h2, h3, h4, h5, h6)')).pop();
             """)
         try await waitForFrames(page)
         return page
