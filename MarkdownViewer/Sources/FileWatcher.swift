@@ -1,18 +1,19 @@
 import Foundation
 
-/// Reports the contents of a file soon after they have changed, and sometimes when they have not. Use it on the main
-/// queue only.
+/// Reports the text of a file soon after it has changed, and sometimes when it has not. Use it on the main queue
+/// only.
 ///
 /// It looks at the path four times a second instead of keeping the file open, so replacing the file, or a folder above
 /// it, needs no special care.
 final class FileWatcher: ObservableObject {
+    static let interval: TimeInterval = 0.25
     /// Tests replace this to change the file at a certain moment.
     var openFile: (String) -> OpenFile? = { OpenFile(path: $0) }
     private(set) var watch: Watch?
 
     deinit { stop() }
 
-    func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping (Data) -> Void) {
+    func start(url: URL, interval: TimeInterval = FileWatcher.interval, onChange: @escaping (String) -> Void) {
         stop()
         watch = Watch(url: url, openFile: openFile, interval: interval, onChange: onChange)
     }
@@ -30,7 +31,7 @@ final class FileWatcher: ObservableObject {
 final class Watch {
     private let url: URL
     private let openFile: (String) -> OpenFile?
-    private var onChange: ((Data) -> Void)?
+    private var onChange: ((String) -> Void)?
     /// Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
     private let queue = DispatchQueue(label: "FileWatcher")
     private let timer: DispatchSourceTimer
@@ -38,7 +39,7 @@ final class Watch {
     private var rule = ReloadRule()
     private var isReporting = false
 
-    init(url: URL, openFile: @escaping (String) -> OpenFile?, interval: TimeInterval, onChange: @escaping (Data) -> Void) {
+    init(url: URL, openFile: @escaping (String) -> OpenFile?, interval: TimeInterval, onChange: @escaping (String) -> Void) {
         self.url = url
         self.openFile = openFile
         self.onChange = onChange
@@ -62,9 +63,10 @@ final class Watch {
         guard rule.shouldReload(version), let file = openFile(url.path), file.version == version,
               let data = file.read() else { return }
         rule.didReload(version)
+        let text = TextDecoder.decode(data) // here, because it can take long
         isReporting = true
         DispatchQueue.main.async { [self] in
-            onChange?(data)
+            onChange?(text)
             queue.async { [self] in isReporting = false }
         }
     }

@@ -55,6 +55,15 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertNotEqual(FileVersion(file: info), version)
     }
 
+    func testAShorterFileWithTheSameTimesIsNew() {
+        var info = stat()
+        info.st_mode = S_IFREG
+        info.st_size = 2
+        let version = FileVersion(file: info)
+        info.st_size = 1
+        XCTAssertNotEqual(FileVersion(file: info), version)
+    }
+
     func testAnEditWithinTheSameSecondIsNew() {
         var info = stat()
         info.st_mode = S_IFREG

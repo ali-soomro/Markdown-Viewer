@@ -13,52 +13,38 @@ final class FileWatcherTests: XCTestCase {
 
     override func tearDown() { try? FileManager.default.removeItem(at: folder) }
 
-    func testNoticesEveryKindOfChange() async throws {
+    func testChecksByItselfFourTimesASecond() async throws {
+        XCTAssertEqual(FileWatcher.interval, 0.25)
         let watcher = FileWatcher()
         var seen: [String] = []
-        watcher.start(url: file) { seen.append(String(decoding: $0, as: UTF8.self)) }
-        try await wait { seen.last == "one" }
-        try write("a longer text")
-        try await wait { seen.last == "a longer text" }
-        let handle = try FileHandle(forWritingTo: file)
-        try handle.truncate(atOffset: 1)
-        try handle.close()
-        try await wait { seen.last == "a" }
-
-        try FileManager.default.removeItem(at: file)
-        try await Task.sleep(nanoseconds: 1_000_000_000) // Several checks find nothing.
-        XCTAssertEqual(seen.last, "a")
-        try write("a new file")
-        try await wait { seen.last == "a new file" }
-        try write("an edit of it")
-        try await wait { seen.last == "an edit of it" }
-
-        let aside = folder.appendingPathExtension("old")
-        try FileManager.default.moveItem(at: folder, to: aside)
-        defer { try? FileManager.default.removeItem(at: aside) }
-        try await Task.sleep(nanoseconds: 1_000_000_000)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        try write("in a new folder")
-        try await wait { seen.last == "in a new folder" }
+        watcher.start(url: file) { seen.append($0) }
+        for text in ["one", "a longer text", "a"] {
+            try write(text)
+            try await wait { seen.last == text }
+        }
     }
 
     // The tests below make each check themselves.
 
-    func testAFolderThatIsReplacedSlowlyIsNoProblem() async throws {
-        let watcher = FileWatcher()
-        var reports = 0
-        watcher.start(url: file, interval: 3600) { _ in reports += 1 }
-        await check(watcher, times: 2)
-        XCTAssertEqual(reports, 1)
-        let aside = folder.appendingPathExtension("old")
-        try FileManager.default.moveItem(at: folder, to: aside)
-        defer { try? FileManager.default.removeItem(at: aside) }
-        await check(watcher, times: 20)
-        XCTAssertEqual(reports, 1)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        try write("two")
-        await check(watcher, times: 2)
-        XCTAssertEqual(reports, 2)
+    func testAFileOrFolderThatIsReplacedSlowlyIsNoProblem() async throws {
+        for replaced in [file, folder] {
+            try write("one")
+            let watcher = FileWatcher()
+            var seen: [String] = []
+            watcher.start(url: file, interval: 3600) { seen.append($0) }
+            await check(watcher, times: 2)
+            let aside = folder.appendingPathExtension("old")
+            try FileManager.default.moveItem(at: replaced, to: aside)
+            defer { try? FileManager.default.removeItem(at: aside) }
+            await check(watcher, times: 20)
+            XCTAssertEqual(seen, ["one"])
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for text in ["two", "three"] {
+                try write(text)
+                await check(watcher, times: 2)
+            }
+            XCTAssertEqual(seen, ["one", "two", "three"])
+        }
     }
 
     func testAWaitingReportIsDroppedByStopAndByANewStart() async throws {
@@ -116,7 +102,7 @@ final class FileWatcherTests: XCTestCase {
             if attempts == 2 { opened?.read = { nil } }
             return attempts == 1 ? nil : opened
         }
-        watcher.start(url: file, interval: 3600) { seen.append(String(decoding: $0, as: UTF8.self)) }
+        watcher.start(url: file, interval: 3600) { seen.append($0) }
         await check(watcher, times: 3)
         XCTAssertEqual(attempts, 2)
         XCTAssertEqual(seen, [])
@@ -136,7 +122,7 @@ final class FileWatcherTests: XCTestCase {
             if isFirst && !beforeOpening { try? change() }
             return opened
         }
-        watcher.start(url: file, interval: 3600) { seen.append(String(decoding: $0, as: UTF8.self)) }
+        watcher.start(url: file, interval: 3600) { seen.append($0) }
         await check(watcher, times: 2)
         let atOnce = seen
         await check(watcher, times: checks)
@@ -157,7 +143,7 @@ final class FileWatcherTests: XCTestCase {
     func testAFileThatKeepsChangingIsShownAtTheThirdCheck() async throws {
         let watcher = FileWatcher()
         var seen: [String] = []
-        watcher.start(url: file, interval: 3600) { seen.append(String(decoding: $0, as: UTF8.self)) }
+        watcher.start(url: file, interval: 3600) { seen.append($0) }
         for text in ["1", "12", "123", "1234"] {
             try write(text)
             await check(watcher, times: 1)
@@ -167,14 +153,14 @@ final class FileWatcherTests: XCTestCase {
 
     func testAnEmptyFileIsShownAfterTheNinthCheck() async throws {
         let watcher = FileWatcher()
-        var seen: [Data] = []
+        var seen: [String] = []
         watcher.start(url: file, interval: 3600) { seen.append($0) }
         await check(watcher, times: 2)
         try write("")
         await check(watcher, times: 8)
-        XCTAssertEqual(seen, [Data("one".utf8)])
+        XCTAssertEqual(seen, ["one"])
         await check(watcher, times: 1)
-        XCTAssertEqual(seen, [Data("one".utf8), Data()])
+        XCTAssertEqual(seen, ["one", ""])
     }
 
     func testAFileThatWasEmptyDuringTheReadIsNotRead() throws {

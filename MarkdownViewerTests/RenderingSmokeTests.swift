@@ -23,7 +23,7 @@ final class RenderingSmokeTests: XCTestCase {
         document.text = "caf\u{E9}"
         let page = PageHost(ContentView(document: document, fileURL: nil))
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'caf\\u00e9'")
-        document.reload(from: Data("cafe\u{301}".utf8))
+        document.reload("cafe\u{301}")
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'cafe\\u0301'")
     }
 

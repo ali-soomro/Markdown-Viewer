@@ -33,9 +33,8 @@ final class MarkdownDocument: ReferenceFileDocument {
         FileWrapper(regularFileWithContents: Data(snapshot.utf8))
     }
 
-    func reload(from data: Data) {
-        let str = TextDecoder.decode(data)
-        if !str.hasSameScalars(as: text) { text = str }
+    func reload(_ newText: String) {
+        if !newText.hasSameScalars(as: text) { text = newText }
     }
 }
 
