@@ -42,7 +42,7 @@
     const first = lines.find(line => !isBlank(line) && !line.startsWith('#'));
     if (!first || !/^\p{L}/u.test(first) || !/:(?:[ \t]|$)/.test(first)) return false;
     if (isBlank(lines[0]) || isBlank(lines[lines.length - 1])) return false;
-    if (lines.includes('...')) return false; // also ends YAML, so the "---" below belongs to the text
+    if (lines.some(line => line.startsWith('...'))) return false; // also ends YAML, so the "---" below belongs to the text
     state.push('code_block', 'code', 0).content = found[1] + '\n'; // without colors, which can take long for long lines
     state.line = lines.length + 2;
     return true;
