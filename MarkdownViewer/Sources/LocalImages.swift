@@ -68,6 +68,7 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
     private func isOnThisComputer(_ link: URL) -> Bool {
         let host = (link.host() ?? "").removingPercentEncoding?.lowercased() // nil if it is not valid
         return link.scheme?.lowercased() == "file" && link.user() == nil && link.port == nil && (host == "" || host == "localhost")
+            && link.path.hasPrefix("/")
     }
 
     private func isRegularFile(_ info: stat) -> Bool { info.st_mode & S_IFMT == S_IFREG }

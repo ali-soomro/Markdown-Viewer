@@ -107,6 +107,31 @@ final class LocalImageTests: XCTestCase {
         }
     }
 
+    /// The bridge works addresses out in folders with a made-up name.
+    func testAnAddressCanHaveTheMadeUpName() async throws {
+        for (index, name) in ["made-up0.5", "made-up0.25"].enumerated() { try write(png(width: index + 1), to: name + "/a.png") }
+        try write(png(width: 3), to: "a.png")
+        let page = PageHost(markdown: "start", baseDirectory: folder)
+        try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+        try await page.settle()
+        let markdown = ["made-up0.5/a.png", "made-up0.25/a.png", "a.png?made-up0.5/made-up0.25/"].map { "![](\($0))" }.joined(separator: " ")
+        try await page.webView.callAsyncJavaScript("let calls = 0; Math.random = () => [0.5, 0.25, 0.125][calls++ % 3]; render(markdown)", arguments: ["markdown": markdown], contentWorld: .page)
+        try await waitForWidths([1, 2, 3], on: page)
+    }
+
+    /// Such an address would start at the folder that the app was started in.
+    func testAnAddressWithoutAWholePathIsNotRead() throws {
+        let images = LocalImages(folder: folder)
+        var opened: [String] = []
+        images.openFile = { opened.append($0); return -1 }
+        try write(png(width: 7), to: "a.png")
+        let here = FileManager.default.currentDirectoryPath
+        defer { FileManager.default.changeCurrentDirectoryPath(here) }
+        XCTAssertTrue(FileManager.default.changeCurrentDirectoryPath(folder.path))
+        XCTAssertNil(images.open(try address(of: "file:a.png")))
+        XCTAssertEqual(opened, [])
+    }
+
     /// This Mac can have a file at the same path.
     func testNothingIsReadHereForAFolderOnAServer() throws {
         try write(png(width: 7), to: "a.png")
