@@ -81,10 +81,13 @@
     state.tokens.forEach((heading, i) => {
       if (heading.type !== 'heading_open') return;
       const text = state.tokens[i + 1];
-      const start = text.content.indexOf('<!--');
-      const isApart = start === 0 || ' \t'.includes(text.content[start - 1]);
-      if (start < 0 || !isApart || !/^<!--[^<>`\\[\]()\n]*-->$/.test(text.content.slice(start))) return;
-      text.content = text.content.slice(0, start).trimEnd();
+      const comment = text.content.indexOf('<!--');
+      const isSpace = character => character === ' ' || character === '\t';
+      if (comment < 0 || comment > 0 && !isSpace(text.content[comment - 1])) return;
+      if (/[\n\u2028\u2029]/.test(text.content) || !/^<!--[^<>`\\[\]()]*-->$/.test(text.content.slice(comment))) return;
+      let end = comment;
+      while (isSpace(text.content[end - 1])) end--;
+      text.content = text.content.slice(0, end);
     });
   });
 
