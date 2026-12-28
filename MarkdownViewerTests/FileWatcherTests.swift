@@ -81,7 +81,8 @@ final class FileWatcherTests: XCTestCase {
 
     /// A network volume that does not answer can stop any of these steps for ever. Here it takes 40 seconds.
     func testAWatchThatIsStuckDoesNotStopTheNextOneAndReportsNothingLater() async throws {
-        for step in ["look", "open", "read", "decode"] {
+        for step in ["look", "open", "read", "decode", "compare"] {
+            try write("one")
             let watcher = FileWatcher()
             let isStuck = expectation(description: "The first watch is stuck at: \(step)")
             isStuck.assertForOverFulfill = false
@@ -126,7 +127,7 @@ final class FileWatcherTests: XCTestCase {
             await fulfillment(of: [isStuck], timeout: 20)
             let stuck = try XCTUnwrap(watcher.watch)
             watcher.steps = FileWatcher.Steps()
-            watcher.start(url: file) { seen.append($0) }
+            watcher.start(url: file, shown: "before") { seen.append($0) }
             try await self.wait { seen == ["one"] }
             guard lock.withLock({ !hasGoneOn }) else { return XCTFail("The first watch should still be stuck at: \(step)") }
             let steps = lock.withLock { taken }
@@ -136,6 +137,8 @@ final class FileWatcherTests: XCTestCase {
             await reportsAreDone()
             XCTAssertEqual(seen, ["one"], step)
             XCTAssertEqual(lock.withLock { taken }, steps, "It should not go on to another step after: \(step)")
+            try write("an edit")
+            try await self.wait { seen == ["one", "an edit"] }
         }
     }
 
