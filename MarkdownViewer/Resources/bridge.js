@@ -165,14 +165,14 @@
   }
 
   let endlessDiagramsRefused = null;
+  let diagramCount = 0; // over all renders, because one can start before the last one is done
   async function renderMermaid(root) {
     if (!window.mermaid) return;
     if (!mermaidInitialized) ensureMermaid();
     const blocks = root.querySelectorAll('pre.mermaid-src');
-    let i = 0;
     for (const block of blocks) {
       const src = block.textContent;
-      const id = 'mermaid-' + (++i) + '-' + Math.floor(performance.now());
+      const id = 'mermaid-' + (++diagramCount) + '-' + Math.floor(performance.now());
       const container = document.createElement('div');
       container.className = 'mermaid';
       try {
@@ -180,7 +180,11 @@
         const { svg } = await window.mermaid.render(id, src);
         container.innerHTML = svg;
       } catch (e) {
-        container.innerHTML = '<pre style="color:#b00">Mermaid error: ' + escapeHtml(String(e && e.message || e)) + '</pre>';
+        // Mermaid leaves the element it was drawing in, and maybe a graphic for measuring text or its element "cy", at
+        // the end of the page. It may already draw the next diagram there, but in another element, and it needs the
+        // other two only within a single step. The page itself has nothing but the document in its body.
+        document.querySelectorAll('body > #d' + id + ', body > svg, body > #cy').forEach(element => element.remove());
+        container.innerHTML = '<pre class="mermaid-error">Mermaid error: ' + escapeHtml(String(e && e.message || e)) + '</pre>';
       }
       block.replaceWith(container);
     }
