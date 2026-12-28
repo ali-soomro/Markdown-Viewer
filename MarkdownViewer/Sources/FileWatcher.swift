@@ -92,8 +92,9 @@ struct OpenFile {
     /// Nil if it cannot be read, or if it is emptied meanwhile.
     var read: () -> Data?
 
-    /// Tests use `didOpen` and `didRead` to change something right after the file was opened or read.
-    init?(path: String, didOpen: () -> Void = {}, didRead: @escaping (FileHandle) -> Void = { _ in }) {
+    /// Tests use the last three to change something at a certain moment.
+    init?(path: String, didOpen: () -> Void = {}, willRead: @escaping (FileHandle) -> Void = { _ in },
+          didRead: @escaping (FileHandle) -> Void = { _ in }) {
         // Without O_NONBLOCK, opening a pipe that has taken the place of the file would wait for its writer.
         let descriptor = open(path, O_RDONLY | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
@@ -102,6 +103,7 @@ struct OpenFile {
         guard let version = FileVersion(descriptor: descriptor) else { return nil }
         self.version = version
         read = {
+            willRead(handle)
             // Not to the end, which a program that keeps writing could move away faster than this reads.
             guard let data = try? handle.read(upToCount: version.size) ?? Data() else { return nil }
             didRead(handle)

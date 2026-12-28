@@ -310,13 +310,18 @@ final class FileWatcherTests: XCTestCase {
     }
 
     func testAFileThatCannotBeOpenedOrReadIsTriedAgain() async throws {
-        let watcher = FileWatcher()
+        let watcher = FileWatcher(), folder = folder.path
         var seen: [String] = [], attempts = 0
         watcher.steps.open = { path in
             attempts += 1
-            var opened = OpenFile(path: path)
-            if attempts == 2 { opened?.read = { nil } }
-            return attempts == 1 ? nil : opened
+            guard attempts > 1 else { return nil }
+            // Reading a folder is an error of the system, like that of a volume which is gone.
+            return OpenFile(path: path, willRead: { [attempts] in
+                guard attempts == 2 else { return }
+                let descriptor = Darwin.open(folder, O_RDONLY)
+                XCTAssertEqual(dup2(descriptor, $0.fileDescriptor), $0.fileDescriptor)
+                close(descriptor)
+            })
         }
         watcher.start(url: file, interval: 3600) { seen.append($0) }
         await check(watcher, times: 3)
@@ -334,8 +339,14 @@ final class FileWatcherTests: XCTestCase {
         watcher.steps.open = { path in
             defer { isFirst = false }
             if isFirst && beforeOpening { try? change() }
-            let opened = OpenFile(path: path)
+            var opened = OpenFile(path: path)
             if isFirst && !beforeOpening { try? change() }
+            if isFirst && beforeOpening { // Even reading another version could take long.
+                opened?.read = {
+                    XCTFail("It is not the version that was checked")
+                    return nil
+                }
+            }
             return opened
         }
         watcher.start(url: file, interval: 3600) { seen.append($0) }
