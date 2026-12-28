@@ -256,8 +256,8 @@
     for (const heading of [copy, ...copy.querySelectorAll('[id]')]) heading.removeAttribute('id');
     if (!block.matches('li')) return copy.outerHTML;
     copy.querySelectorAll('ul, ol').forEach(list => list.replaceWith('\0')); // Markdown never has this character.
-    const text = copy.innerHTML.replaceAll('\0\n', '').trimEnd(); // without the line breaks around the lists
-    return block.parentElement.tagName + (block.previousElementSibling ? ' ' : ' first ') + text;
+    const text = copy.innerHTML.replaceAll('\0\n', '').replace(/\n$/, ''); // without the line breaks around the lists
+    return [block.parentElement.tagName, !block.previousElementSibling, text].join();
   }
 
   // Finds the new index of an old block. The end of the document comes first, because all text after a block that is
@@ -286,6 +286,11 @@
     window.scrollTo(window.scrollX, Math.round(y));
     reading.y = window.scrollY;
   }
+
+  // While Mermaid draws, the page can be longer for a moment, so the reader may be back at the same place later.
+  window.addEventListener('scroll', () => {
+    if (reading && reading.y !== window.scrollY) keepInPlace(null);
+  });
 
   // The page has the address of the document's folder, so WebKit would follow a link such as "#setup" to that folder.
   document.addEventListener('click', event => {
