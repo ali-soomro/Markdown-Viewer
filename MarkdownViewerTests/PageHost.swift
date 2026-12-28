@@ -36,6 +36,10 @@ final class PageHost {
         }
     }
 
+    var coordinator: WebView.Coordinator {
+        get throws { try XCTUnwrap(try webView.navigationDelegate as? WebView.Coordinator) }
+    }
+
     func update(markdown: String, baseDirectory: URL? = nil) {
         hosting.rootView = AnyView(WebView(markdown: markdown, baseDirectory: baseDirectory))
         hosting.layoutSubtreeIfNeeded()
@@ -54,12 +58,25 @@ final class PageHost {
     /// Polls until the JavaScript expression is true, or fails the test.
     func wait(until condition: String, timeout: TimeInterval = 5,
               file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while ContinuousClock.now < deadline {
             if (try? await evaluate("Boolean(\(condition))")) as? Bool == true { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTFail("Timed out waiting for: \(condition)", file: file, line: line)
+    }
+
+    /// Waits until loading and the scroll restore that follows each render are over.
+    func settle(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await wait(until: "document.readyState === 'complete'", file: file, line: line)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while try webView.isLoading {
+            // The page is rendered once more when it has loaded, so nothing after this would be certain.
+            guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await evaluate("window.__settled = false; requestAnimationFrame(() => requestAnimationFrame(() => { window.__settled = true })); 0")
+        try await wait(until: "window.__settled", file: file, line: line)
     }
 
     private static func firstWebView(in view: NSView) -> WKWebView? {

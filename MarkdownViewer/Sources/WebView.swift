@@ -1,16 +1,19 @@
+import CryptoKit
 import SwiftUI
 import WebKit
 
 struct WebView: NSViewRepresentable, Equatable {
     let markdown: String
     let baseDirectory: URL?
+    /// Tests use one that takes notes from the first moment on.
+    var newCoordinator: () -> Coordinator = { Coordinator() }
 
     /// SwiftUI skips an update that compares equal, and strings do even if they spell é differently.
     static func == (old: WebView, new: WebView) -> Bool {
         old.markdown.hasSameScalars(as: new.markdown) && old.baseDirectory == new.baseDirectory
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { newCoordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -24,9 +27,7 @@ struct WebView: NSViewRepresentable, Equatable {
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
 
-        let html = Self.renderedTemplate
-        let base = baseDirectory ?? Bundle.main.bundleURL
-        webView.loadHTMLString(html, baseURL: base)
+        context.coordinator.loadTemplate(for: baseDirectory ?? Bundle.main.bundleURL)
         return webView
     }
 
@@ -51,12 +52,16 @@ struct WebView: NSViewRepresentable, Equatable {
         let scripts = ["markdown-it.min.js", "markdown-it-task-lists.min.js",
                        "markdown-it-anchor.min.js", "highlight.min.js",
                        "mermaid.min.js", "bridge.js"]
+        var hashes: [String] = []
         for s in scripts {
+            let script = inlineScript(read(s))
+            hashes.append(script.hash)
             html = html.replacingOccurrences(
                 of: "<script src=\"\(s)\"></script>",
-                with: "<script>\n\(read(s))\n</script>"
+                with: script.element
             )
         }
+        html = html.replacingOccurrences(of: "__SCRIPT_HASHES__", with: hashes.joined(separator: " "))
 
         html = html.replacingOccurrences(
             of: "<link rel=\"stylesheet\" href=\"github-markdown.css\">",
@@ -73,13 +78,35 @@ struct WebView: NSViewRepresentable, Equatable {
         return html
     }()
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    /// The element for a bundled script, and the hash that allows it in the content security policy.
+    static func inlineScript(_ source: String) -> (element: String, hash: String) {
+        // The HTML parser would do this to the line endings, and the hash must match the result.
+        let text = "\n\(source)\n"
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let hash = Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString()
+        return ("<script>\(text)</script>", "'sha256-\(hash)'")
+    }
+
+    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         var bridgeReady = false
         var pendingMarkdown: String?
         var workspace = NSWorkspace.shared
+        /// The load of the app's own template, the only one that may ever fill the page.
+        var templateNavigation: WKNavigation?
+        /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
+        private var expectedTemplate: URL?
+
+        /// Paths in the document start at its folder.
+        func loadTemplate(for folder: URL) {
+            templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: folder)
+            // WebKit can write the address in another way, for example without "..", and will ask about that.
+            expectedTemplate = webView?.url ?? folder
+        }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard navigation === templateNavigation else { return }
             bridgeReady = true
             flush()
         }
@@ -105,7 +132,11 @@ struct WebView: NSViewRepresentable, Equatable {
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(.allow)
+            // Any other page would run without the template's content security policy.
+            let isAllowed = expectedTemplate != nil && navigationAction.targetFrame?.isMainFrame == true
+                && navigationAction.request.url == expectedTemplate
+            if isAllowed { expectedTemplate = nil }
+            decisionHandler(isAllowed ? .allow : .cancel)
         }
 
         private func follow(_ link: URL) {
@@ -124,6 +155,19 @@ struct WebView: NSViewRepresentable, Equatable {
 }
 
 private final class PageView: WKWebView {
+    // WebKit would load a web address that is dropped here, maybe even before the template, and put text into fields.
+    override func draggingEntered(_ drag: NSDraggingInfo) -> NSDragOperation { [] }
+    override func draggingExited(_ drag: NSDraggingInfo?) {}
+    override func draggingUpdated(_ drag: NSDraggingInfo) -> NSDragOperation { [] }
+    override func prepareForDragOperation(_ drag: NSDraggingInfo) -> Bool { false }
+    override func performDragOperation(_ drag: NSDraggingInfo) -> Bool { false }
+
+    /// The page can only be loaded once, so do not offer to reload it.
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
+    }
+
     /// Typing in a field on the page would otherwise add undo steps to the document, which mark it as edited, and
     /// closing it would then try to save it.
     override var undoManager: UndoManager? { nil }

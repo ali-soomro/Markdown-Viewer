@@ -54,7 +54,7 @@ private final class DecisionRecorder: NSObject, WKNavigationDelegate {
 }
 
 /// Does nothing itself, so that a test never opens anything.
-private final class RecordingWorkspace: NSWorkspace {
+final class RecordingWorkspace: NSWorkspace {
     private(set) var requests: [String] = []
 
     override func open(_ url: URL) -> Bool {

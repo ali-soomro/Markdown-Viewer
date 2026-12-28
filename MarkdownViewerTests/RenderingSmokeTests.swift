@@ -9,6 +9,9 @@ final class RenderingSmokeTests: XCTestCase {
         let bold = try await page.evaluate("document.querySelector('#content strong').textContent") as? String
         XCTAssertEqual(heading, "Title")
         XCTAssertEqual(bold, "bold")
+        // The page also works without the script that adds this, so nothing else would notice if it did not run.
+        let id = try await page.evaluate("document.querySelector('#content h1').id") as? String
+        XCTAssertEqual(id, "title")
     }
 
     func testUpdatedMarkdownReplacesThePage() async throws {
