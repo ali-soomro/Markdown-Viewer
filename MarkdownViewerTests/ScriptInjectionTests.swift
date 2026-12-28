@@ -35,6 +35,17 @@ final class ScriptInjectionTests: XCTestCase {
         try await assertScriptBlocked("script-src-elem inline", on: page)
     }
 
+    /// The page must not hold a secret that lets other scripts run: styles in a document could read it.
+    func testScriptCannotBorrowThePermissionOfTheBundledScripts() async throws {
+        let page = try await PageHost.recordingBlocked()
+        try await page.evaluate("""
+        { const s = document.createElement('script'); s.textContent = 'window.__ran=1';
+          for (const a of document.querySelector('head script').attributes) s.setAttribute(a.name, a.value);
+          document.body.append(s); } 0
+        """)
+        try await assertScriptBlocked("script-src-elem inline", on: page)
+    }
+
     func testScriptFromElsewhereIsRefused() async throws {
         let script = Data("window.__ran=1".utf8)
         let server = try await LocalServer(["/x.js": ("text/javascript", script)])
@@ -47,6 +58,21 @@ final class ScriptInjectionTests: XCTestCase {
             try await assertScriptBlocked("script-src-elem \(reported)", on: page)
         }
         XCTAssertEqual(server.requests, [])
+    }
+
+    /// The HTML parser changes line endings before the script is compared with its hash.
+    func testBundledScriptWithOtherLineEndingsIsAllowed() async throws {
+        let script = WebView.inlineScript("window.a = 1\r\nwindow.b = 2\rwindow.c = 3\r")
+        let webView = WKWebView()
+        webView.loadHTMLString("""
+        <meta http-equiv="Content-Security-Policy" content="script-src \(script.hash)">\(script.element)<p id="end">
+        """, baseURL: nil)
+        var sum: Int?
+        for _ in 0..<250 where sum == nil {
+            sum = try await webView.evaluateJavaScript("document.getElementById('end') ? (window.a + window.b + window.c || 0) : null") as? Int
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(sum, 6)
     }
 
     func testDiagramCannotRedirectThePage() async throws {
@@ -67,16 +93,6 @@ final class ScriptInjectionTests: XCTestCase {
         try await forEachDestination { page, destination in
             try await page.evaluate("location.href = '\(destination)'; 0")
         }
-    }
-
-    func testEachPageGetsItsOwnNonce() async throws {
-        let first = PageHost(markdown: "a"), second = PageHost(markdown: "b")
-        let script = "document.querySelector('script')?.nonce || ''"
-        for page in [first, second] { try await page.wait(until: "document.querySelector('#content p')") }
-        let a = try await first.evaluate(script) as? String
-        let b = try await second.evaluate(script) as? String
-        XCTAssertGreaterThanOrEqual(a?.count ?? 0, 16)
-        XCTAssertNotEqual(a, b)
     }
 
     func testDiagramsAndHighlightingStillWork() async throws {

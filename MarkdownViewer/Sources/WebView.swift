@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import WebKit
 
@@ -19,9 +20,8 @@ struct WebView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
 
-        let html = Self.renderedTemplate.replacingOccurrences(of: Self.noncePlaceholder, with: UUID().uuidString)
         let base = baseDirectory ?? Bundle.main.bundleURL
-        context.coordinator.templateNavigation = webView.loadHTMLString(html, baseURL: base)
+        context.coordinator.templateNavigation = webView.loadHTMLString(Self.renderedTemplate, baseURL: base)
         return webView
     }
 
@@ -31,8 +31,6 @@ struct WebView: NSViewRepresentable {
             context.coordinator.flush()
         }
     }
-
-    private static let noncePlaceholder = "__CSP_NONCE__"
 
     private static let renderedTemplate: String = {
         let bundle = Bundle(for: Coordinator.self)
@@ -48,12 +46,16 @@ struct WebView: NSViewRepresentable {
         let scripts = ["markdown-it.min.js", "markdown-it-task-lists.min.js",
                        "markdown-it-anchor.min.js", "highlight.min.js",
                        "mermaid.min.js", "bridge.js"]
+        var hashes: [String] = []
         for s in scripts {
+            let script = inlineScript(read(s))
+            hashes.append(script.hash)
             html = html.replacingOccurrences(
                 of: "<script src=\"\(s)\"></script>",
-                with: "<script nonce=\"\(noncePlaceholder)\">\n\(read(s))\n</script>"
+                with: script.element
             )
         }
+        html = html.replacingOccurrences(of: "__SCRIPT_HASHES__", with: hashes.joined(separator: " "))
 
         html = html.replacingOccurrences(
             of: "<link rel=\"stylesheet\" href=\"github-markdown.css\">",
@@ -69,6 +71,16 @@ struct WebView: NSViewRepresentable {
         )
         return html
     }()
+
+    /// The element for a bundled script, and the hash that allows it in the content security policy.
+    static func inlineScript(_ source: String) -> (element: String, hash: String) {
+        // The HTML parser would do this to the line endings, and the hash must match the result.
+        let text = "\n\(source)\n"
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let hash = Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString()
+        return ("<script>\(text)</script>", "'sha256-\(hash)'")
+    }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
