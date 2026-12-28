@@ -24,6 +24,15 @@ private final class LoadingCoordinator: WebView.Coordinator {
     }
 }
 
+private final class FinishingCoordinator: WebView.Coordinator {
+    private(set) var finished: [WKNavigation] = []
+
+    override func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        finished.append(navigation)
+        super.webView(webView, didFinish: navigation)
+    }
+}
+
 private final class ImageRequest: NSObject, WKURLSchemeTask {
     let request = URLRequest(url: URL(string: "local-image:///?a.png")!)
     private(set) var isRefused = false
@@ -37,6 +46,7 @@ private final class ImageRequest: NSObject, WKURLSchemeTask {
 /// Writes down what it is asked to do.
 private final class RecordingPage: PageView {
     private(set) var requests: [String] = []
+    private(set) var lastLoad: WKNavigation?
 
     override func stopLoading() {
         requests.append("stop")
@@ -45,7 +55,8 @@ private final class RecordingPage: PageView {
 
     override func loadHTMLString(_ html: String, baseURL: URL?) -> WKNavigation? {
         requests.append(html.isEmpty ? "load nothing" : "load the template")
-        return super.loadHTMLString(html, baseURL: baseURL)
+        lastLoad = super.loadHTMLString(html, baseURL: baseURL)
+        return lastLoad
     }
 
     override func evaluateJavaScript(_ script: String, completionHandler: (@MainActor @Sendable (Any?, (any Error)?) -> Void)? = nil) {
@@ -314,7 +325,10 @@ final class PageRecoveryTests: XCTestCase {
         images.readPart = {
             file = $0
             isReading.fulfill() // fails the second time
-            guard answer.wait(timeout: .now() + 60) == .success else { throw POSIXError(.ETIMEDOUT) }
+            guard answer.wait(timeout: .now() + 60) == .success else {
+                XCTFail("The test took too long")
+                throw POSIXError(.ETIMEDOUT)
+            }
             return try readPart($0, $1)
         }
         try await page.evaluate("new Image().src = 'local-image:///?large.png'; 0")
@@ -426,7 +440,7 @@ final class PageRecoveryTests: XCTestCase {
     }
 
     func testAnOldPageDoesNotLoadItsTemplateLate() async throws {
-        let coordinator = WebView.Coordinator(), webView = RecordingPage(), decisions = QuestionHolder()
+        let coordinator = FinishingCoordinator(), webView = RecordingPage(), decisions = QuestionHolder()
         webView.navigationDelegate = decisions
         coordinator.webView = webView
         coordinator.loadTemplate(for: old)
@@ -439,8 +453,8 @@ final class PageRecoveryTests: XCTestCase {
             XCTAssertEqual($0, .cancel)
             load.decide($0)
         }
-        for _ in 0..<1500 where webView.url?.absoluteString != "about:blank" || webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertEqual(webView.url?.absoluteString, "about:blank")
+        for _ in 0..<1500 where coordinator.finished.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(coordinator.finished, [try XCTUnwrap(webView.lastLoad)], "Only the empty page should load")
     }
 
     func testThePageTakesTheKeyboardOnlyWhenNothingElseHasIt() async throws {
