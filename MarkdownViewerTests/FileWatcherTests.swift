@@ -184,12 +184,19 @@ final class FileWatcherTests: XCTestCase {
     func testAFileThatIsNotThereYetIsShownWhenItComes() async throws {
         try FileManager.default.removeItem(at: file)
         let watcher = FileWatcher()
+        let isMissing = expectation(description: "A check finds no file")
+        isMissing.assertForOverFulfill = false
+        watcher.steps.look = { path in
+            let version = FileVersion(path: path)
+            if version == nil { isMissing.fulfill() }
+            return version
+        }
         var seen: [String] = []
-        watcher.start(url: file, interval: 3600) { seen.append($0) }
-        await check(watcher, times: 20)
+        watcher.start(url: file) { seen.append($0) }
+        await fulfillment(of: [isMissing], timeout: 20)
         for text in ["one", "another"] {
             try write(text)
-            await check(watcher, times: 2)
+            try await wait { seen.last == text }
         }
         XCTAssertEqual(seen, ["one", "another"])
     }
@@ -234,7 +241,7 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(seen, ["one", "two", "three"])
     }
 
-    func testAWaitingReportIsDroppedByStopAndByANewStart() async throws {
+    func testAWaitingReportIsDroppedByStopANewStartAndTheEndOfTheWatcher() async throws {
         let watcher = FileWatcher()
         var first = 0, second = 0
         watcher.start(url: file, interval: 3600) { _ in first += 1 }
@@ -247,6 +254,13 @@ final class FileWatcherTests: XCTestCase {
         try write("three")
         for _ in 1...2 { watcher.check() }
         watcher.stop()
+        await reportsAreDone()
+        XCTAssertEqual([first, second], [0, 1])
+
+        var last: FileWatcher? = FileWatcher()
+        last?.start(url: file, interval: 3600) { _ in first += 1 }
+        for _ in 1...2 { last?.check() }
+        last = nil
         await reportsAreDone()
         XCTAssertEqual([first, second], [0, 1])
     }
