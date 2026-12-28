@@ -187,34 +187,43 @@ final class ScriptInjectionTests: XCTestCase {
 
     /// WebKit would load a web address that is dropped on the page, maybe even before the template, and put text into fields.
     func testNothingCanBeDroppedOnThePage() async throws {
-        let page = try await PageHost.loaded(markdown: "text")
-        try await page.evaluate("""
-        document.getElementById('content').innerHTML = '<textarea style="position: fixed; inset: 0"></textarea>'; 0
-        """)
-        let webView = try page.webView
-        for (type, text) in [(NSPasteboard.PasteboardType.string, "dropped"), (.URL, "http://127.0.0.1/")] {
-            let drag = Drag(of: text, as: type, over: webView)
-            XCTAssertEqual(webView.draggingEntered(drag), [])
-            XCTAssertEqual(webView.draggingUpdated(drag), [])
-            XCTAssertFalse(webView.prepareForDragOperation(drag))
-            XCTAssertFalse(webView.performDragOperation(drag))
-            webView.draggingExited(drag)
-            XCTAssertEqual(drag.numberOfValidItemsForDrop, 3, "The drag goes on elsewhere")
-            try await Task.sleep(nanoseconds: 500_000_000)
-            let value = try await page.evaluate("document.querySelector('textarea').value") as? String
-            XCTAssertEqual(value, "")
+        for isLoaded in [false, true] {
+            let coordinator = RecordingCoordinator()
+            let page = PageHost(WebView(markdown: "text", baseDirectory: nil, newCoordinator: { coordinator }))
+            if isLoaded {
+                try await page.wait(until: "document.querySelector('#content p')", timeout: 30)
+                try await page.settle()
+                try await page.evaluate("""
+                document.getElementById('content').innerHTML = '<textarea style="position: fixed; inset: 0"></textarea>'; 0
+                """)
+            }
+            let webView = try page.webView
+            for (type, text) in [(NSPasteboard.PasteboardType.string, "dropped"), (.URL, "http://127.0.0.1/")] {
+                XCTAssertEqual(coordinator.decisions.count, isLoaded ? 1 : 0)
+                let drag = Drag(of: text, as: type, over: webView)
+                XCTAssertEqual(webView.draggingEntered(drag), [])
+                XCTAssertEqual(webView.draggingUpdated(drag), [])
+                XCTAssertFalse(webView.prepareForDragOperation(drag))
+                XCTAssertFalse(webView.performDragOperation(drag))
+                webView.draggingExited(drag)
+                XCTAssertEqual(drag.numberOfValidItemsForDrop, 3, "The drag goes on elsewhere")
+                guard isLoaded else { continue }
+                try await Task.sleep(nanoseconds: 500_000_000)
+                let value = try await page.evaluate("document.querySelector('textarea').value") as? String
+                XCTAssertEqual(value, "")
+            }
+            try await page.wait(until: "document.querySelector('#content \(isLoaded ? "textarea" : "p")')", timeout: 30)
+            try await page.settle()
+            XCTAssertEqual(coordinator.decisions.map(\.policy), [.allow])
+            XCTAssertEqual(coordinator.commits, 1, "Only the template")
         }
     }
 
-    func testEachPageHasItsOwnMark() {
-        XCTAssertNotEqual(WebView.Coordinator().templateMark, WebView.Coordinator().templateMark)
-    }
-
-    /// Even if it has the mark of the template, which nothing outside the app can know.
+    /// Not even one of the folder itself.
     func testALoadBeforeTheTemplateIsRefused() async throws {
-        for address in ["http://127.0.0.1/", "file:///tmp/", "file:///tmp/?another-mark", "http://127.0.0.1/?MARK", "file:///usr/?MARK", "file:///tmp/?MARK"] {
+        for address in ["http://127.0.0.1/", "file:///usr/", "file:///tmp/?x", "file:///tmp/"] {
             let coordinator = RecordingCoordinator()
-            coordinator.competitor = URL(string: address.replacingOccurrences(of: "MARK", with: coordinator.templateMark))
+            coordinator.competitor = URL(string: address)
             let page = PageHost(WebView(markdown: "start", baseDirectory: URL(fileURLWithPath: "/tmp", isDirectory: true), newCoordinator: { coordinator }))
             try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 60)
             XCTAssertEqual(coordinator.decisions.first?.url, coordinator.competitor)
@@ -226,7 +235,7 @@ final class ScriptInjectionTests: XCTestCase {
 
     /// Asks the app as WebKit does, while it waits for the question about its template.
     func testOnlyTheTemplateIsAllowedAndOnlyOnce() {
-        let coordinator = WebView.Coordinator(), page = WKWebView(), mark = coordinator.templateMark
+        let coordinator = WebView.Coordinator(), page = WKWebView()
         coordinator.webView = page
         coordinator.loadTemplate(for: URL(fileURLWithPath: "/tmp/a/../b", isDirectory: true))
         func answer(_ address: String, inMainFrame: Bool = true) -> WKNavigationActionPolicy? {
@@ -234,17 +243,17 @@ final class ScriptInjectionTests: XCTestCase {
             coordinator.webView(page, decidePolicyFor: FakeAction.to(address, inMainFrame: inMainFrame)) { answer = $0 }
             return answer
         }
-        for address in ["http://127.0.0.1/tmp/b/?\(mark)", "file://server/tmp/b/?\(mark)", "file:///tmp/?\(mark)", "file:///tmp/b/c/?\(mark)", "file:///tmp/b/", "file:///tmp/b/?x"] {
+        for address in ["http://127.0.0.1/tmp/b/", "file://server/tmp/b/", "file:///tmp/", "file:///tmp/b/c/", "file:///tmp/b/?x", "file:///tmp/b/#x"] {
             XCTAssertEqual(answer(address), .cancel, address)
         }
-        XCTAssertEqual(answer("file:///tmp/b/?\(mark)", inMainFrame: false), .cancel)
-        XCTAssertEqual(answer("file:///tmp/b/?\(mark)"), .allow)
-        XCTAssertEqual(answer("file:///tmp/b/?\(mark)"), .cancel)
+        XCTAssertEqual(answer("file:///tmp/b/", inMainFrame: false), .cancel)
+        XCTAssertEqual(answer("file:///tmp/b/"), .allow)
+        XCTAssertEqual(answer("file:///tmp/b/"), .cancel)
     }
 
     /// WebKit leaves out this name for the computer itself.
     func testThePageOpensIfTheAddressNamesThisComputer() async throws {
-        for host in ["localhost", "LocalHost"] {
+        for host in ["localhost", "LocalHost", "%6cocalhost"] {
             let page = PageHost(markdown: "[start](other.md)", baseDirectory: URL(string: "file://\(host)/tmp/a/"))
             try await page.wait(until: "document.querySelector('#content a')?.href === 'file:///tmp/a/other.md'", timeout: 30)
         }

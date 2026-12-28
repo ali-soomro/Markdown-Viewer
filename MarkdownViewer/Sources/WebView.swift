@@ -95,16 +95,13 @@ struct WebView: NSViewRepresentable, Equatable {
         var workspace = NSWorkspace.shared
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
-        /// Nobody else can know this part of the template's address.
-        let templateMark = UUID().uuidString
         /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
         private var expectedTemplate: URL?
 
-        /// Paths in the document start at its folder. The mark after it does not change that.
+        /// Paths in the document start at its folder.
         func loadTemplate(for folder: URL) {
-            // WebKit leaves out "localhost", and the address has to come back as it was.
-            let address = folder.absoluteString.replacingOccurrences(of: "file://localhost/", with: "file:///", options: [.anchored, .caseInsensitive])
-            expectedTemplate = URL(string: address + "?" + templateMark)
+            // WebKit leaves out the name "localhost", and the address has to come back as it was.
+            expectedTemplate = folder.host() == nil ? folder : URL(fileURLWithPath: folder.path, isDirectory: true)
             templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: expectedTemplate)
         }
 
