@@ -87,8 +87,8 @@ final class DiagramErrorTests: XCTestCase {
     /// Waits until the script has a result. The page is rendered twice when it opens, so the script must check by itself
     /// that the page is ready.
     private func value(of script: String, on page: PageHost) async throws -> Any? {
-        let deadline = Date().addingTimeInterval(60)
-        while Date() < deadline {
+        let deadline = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < deadline {
             if let value = try? await page.evaluate(script), !(value is NSNull) { return value }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
