@@ -85,15 +85,29 @@ final class FileWatcherTests: XCTestCase {
         var reports = 0
         watcher.start(url: file, interval: 3600) {
             reports += 1
-            if reports == 2 { try? self.write("another file") } // It is replaced during the second one.
             return reports > 1
         }
         await check(watcher, times: 2)
         XCTAssertEqual(reports, 1)
-        await check(watcher, times: 1)
-        XCTAssertEqual(reports, 2)
         await check(watcher, times: 20)
-        XCTAssertEqual(reports, 3)
+        XCTAssertEqual(reports, 2)
+    }
+
+    func testAReportThatReadAnotherFileIsRepeated() async throws {
+        let watcher = FileWatcher()
+        let aside = folder.appendingPathExtension("old")
+        var reports = 0
+        watcher.start(url: file, interval: 3600) {
+            reports += 1
+            // Another folder is there for a moment. Moving a folder leaves the times of its files alone.
+            if reports == 1 { try? FileManager.default.moveItem(at: self.folder, to: aside) }
+            return true
+        }
+        await check(watcher, times: 2)
+        XCTAssertEqual(reports, 1)
+        try FileManager.default.moveItem(at: aside, to: folder)
+        await check(watcher, times: 20)
+        XCTAssertEqual(reports, 2)
     }
 
     func testTheViewFollowsItsDocumentAndFile() async throws {
