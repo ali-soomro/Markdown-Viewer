@@ -352,15 +352,26 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(shownEmpty, [[], [""]])
     }
 
+    /// A watcher that waits for a pause in the changes would report nothing here. A busy computer can cause a pause, and
+    /// then the reports are counted from there again.
     func testAFileThatKeepsChangingIsShownMeanwhile() async throws {
-        let watcher = FileWatcher()
-        var seen: [String] = []
-        watcher.start(url: file) { seen.append($0) }
-        for count in 1...1000 where seen.count < 3 { // The first can still be the text from before.
-            try write(String(repeating: "x", count: count + 3))
-            try await Task.sleep(nanoseconds: 50_000_000)
+        let watcher = FileWatcher(), handle = try FileHandle(forWritingTo: file), lock = NSLock()
+        var reports = 0, isOver = false
+        defer { lock.withLock { isOver = true } }
+        let isShown = expectation(description: "Three reports without a pause in the changes")
+        watcher.start(url: file) { _ in lock.withLock { reports += 1 } }
+        DispatchQueue(label: "Writer", qos: .userInteractive).async {
+            var last = ContinuousClock.now
+            while !lock.withLock({ isOver || reports >= 3 }) {
+                handle.write(Data("x".utf8))
+                let now = ContinuousClock.now
+                if now - last > .milliseconds(40) { lock.withLock { reports = 0 } }
+                last = now
+                usleep(5000)
+            }
+            if lock.withLock({ !isOver }) { isShown.fulfill() }
         }
-        XCTAssertGreaterThanOrEqual(seen.count, 3)
+        await fulfillment(of: [isShown], timeout: 60)
     }
 
     func testAFileThatKeepsChangingIsShownAtEveryThirdCheck() async throws {

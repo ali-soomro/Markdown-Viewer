@@ -24,8 +24,16 @@ final class RenderingSmokeTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("caf\u{E9}".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let page = PageHost(ContentView(document: document, fileURL: file))
+        let watcher = FileWatcher(), isRead = expectation(description: "The file was read and compared with the shown text")
+        isRead.assertForOverFulfill = false
+        let isSame = watcher.steps.isSame
+        watcher.steps.isSame = { new, shown in
+            isRead.fulfill()
+            return isSame(new, shown)
+        }
+        let page = PageHost(ContentView(document: document, fileURL: file, watcher: watcher))
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'caf\\u00e9'")
+        await fulfillment(of: [isRead], timeout: 20)
         try Data("cafe\u{301}".utf8).write(to: file)
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'cafe\\u0301'", timeout: 20)
     }

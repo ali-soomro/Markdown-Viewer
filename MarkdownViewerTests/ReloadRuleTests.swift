@@ -106,6 +106,7 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertEqual(reloads("aaAAbcd"), " ! !  !")
         XCTAssertEqual(reloads("aabcAAdef"), " !  !   !", "Unless the file stays as it was read")
         XCTAssertEqual(reloads("aabcAAd", failing: 4...4), " !  !! ", "Also if it could not be read at first")
+        XCTAssertEqual(reloads(".........bc,,,,,,,,:d"), "        !          !!", "Also those before an empty file")
         XCTAssertEqual(reloads("aabcAdeA"), " !  !!  ", "The checks before it still count")
     }
 
@@ -113,7 +114,7 @@ final class ReloadRuleTests: XCTestCase {
     private func reloads(_ checks: String, failing: ClosedRange<Int>? = nil, wholeSeconds: Bool = false,
                          newTextAt found: Int? = nil) -> String {
         var rule = ReloadRule()
-        var shown = ""
+        var shown: String?
         return String(checks.enumerated().map { position, check -> Character in
             var info = stat()
             info.st_mode = S_IFREG
@@ -124,8 +125,9 @@ final class ReloadRuleTests: XCTestCase {
             let version = check == "-" ? nil : FileVersion(file: info)
             guard rule.shouldReload(version) else { return " " }
             if failing?.contains(position) != true {
-                rule.didReload(version, isNew: check.lowercased() != shown || position == found)
-                shown = check.lowercased()
+                let text = version?.isEmpty == true ? "" : check.lowercased()
+                rule.didReload(version, isNew: text != shown || position == found)
+                shown = text
             }
             return "!"
         })
