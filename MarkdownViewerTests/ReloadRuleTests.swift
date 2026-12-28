@@ -11,6 +11,12 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertEqual(reloads("abcdefg"), "  !  ! ")
     }
 
+    func testNothingInBetweenDelaysTheThirdChange() {
+        XCTAssertEqual(reloads("aabcadea"), " !   !  ", "The shown version")
+        XCTAssertEqual(reloads("aababab"), " !    !", "The same two in turn")
+        XCTAssertEqual(reloads("aabc.d"), " !   !", "An empty file")
+    }
+
     func testAMissingFileKeepsTheText() {
         XCTAssertEqual(reloads("aa-----bb"), " !      !")
         XCTAssertEqual(reloads("aa-b-c-d-e-f"), " !     !    ", "Also if it comes and goes")

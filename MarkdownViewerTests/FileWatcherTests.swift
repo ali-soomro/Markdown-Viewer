@@ -25,10 +25,18 @@ final class FileWatcherTests: XCTestCase {
         try handle.close()
         try await wait { seen.last == "a" }
 
+        try FileManager.default.removeItem(at: file)
+        try await Task.sleep(nanoseconds: 1_000_000_000) // Several checks find nothing.
+        XCTAssertEqual(seen.last, "a")
+        try write("a new file")
+        try await wait { seen.last == "a new file" }
+        try write("an edit of it")
+        try await wait { seen.last == "an edit of it" }
+
         let aside = folder.appendingPathExtension("old")
         try FileManager.default.moveItem(at: folder, to: aside)
         defer { try? FileManager.default.removeItem(at: aside) }
-        try await Task.sleep(nanoseconds: 1_000_000_000) // Several checks find nothing.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         try write("in a new folder")
         try await wait { seen.last == "in a new folder" }
