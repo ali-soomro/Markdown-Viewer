@@ -79,18 +79,20 @@ final class FileWatcherTests: XCTestCase {
         XCTFail("The checks never came in time")
     }
 
-    /// A network volume that does not answer can stop any of these steps for ever. Here it takes 40 seconds.
+    /// A network volume that does not answer can stop any of these steps for ever. Here it takes five minutes.
     func testAWatchThatIsStuckDoesNotStopTheNextOneAndReportsNothingLater() async throws {
         for step in ["look", "open", "read", "decode"] {
             let watcher = FileWatcher()
             let isStuck = expectation(description: "The first watch is stuck at: \(step)")
             isStuck.assertForOverFulfill = false
-            let answer = DispatchSemaphore(value: 0)
+            let answer = DispatchSemaphore(value: 0), lock = NSLock()
+            var hasGoneOn = false
             defer { answer.signal() }
             func wait(at name: String) {
                 guard name == step else { return }
                 isStuck.fulfill()
-                _ = answer.wait(timeout: .now() + 40)
+                _ = answer.wait(timeout: .now() + 300)
+                lock.withLock { hasGoneOn = true }
             }
             watcher.steps.look = { path in
                 wait(at: "look")
@@ -114,11 +116,10 @@ final class FileWatcherTests: XCTestCase {
             watcher.start(url: file) { seen.append($0) }
             await fulfillment(of: [isStuck], timeout: 20)
             let stuck = try XCTUnwrap(watcher.watch)
-            let start = ContinuousClock.now
             watcher.steps = FileWatcher.Steps()
             watcher.start(url: file) { seen.append($0) }
             try await self.wait { seen == ["one"] }
-            XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
+            XCTAssertFalse(lock.withLock { hasGoneOn }, "The first watch should still be stuck at: \(step)")
 
             for _ in 1...3 { answer.signal() }
             for _ in 1...2 { stuck.checkNow() } // Even if it goes on, nobody hears of it.
@@ -351,6 +352,17 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(shownEmpty, [[], [""]])
     }
 
+    func testAFileThatKeepsChangingIsShownMeanwhile() async throws {
+        let watcher = FileWatcher()
+        var seen: [String] = []
+        watcher.start(url: file) { seen.append($0) }
+        for count in 1...1000 where seen.count < 3 { // The first can still be the text from before.
+            try write(String(repeating: "x", count: count + 3))
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertGreaterThanOrEqual(seen.count, 3)
+    }
+
     func testAFileThatKeepsChangingIsShownAtEveryThirdCheck() async throws {
         let watcher = FileWatcher()
         var seen: [String] = []
@@ -405,6 +417,7 @@ final class FileWatcherTests: XCTestCase {
         var info = stat()
         info.st_mode = S_IFREG
         info.st_size = 3
+        info.st_ctimespec.tv_nsec = 1 // Only the time of the modification matters.
         let version = FileVersion(file: info)
         let watcher = FileWatcher()
         var seen: [String] = []

@@ -120,6 +120,7 @@ final class ReloadRuleTests: XCTestCase {
             info.st_size = ".,:".contains(check) ? 0 : 1
             info.st_ino = check == ":" ? 2 : 1
             info.st_mtimespec = timespec(tv_sec: Int(check.asciiValue!), tv_nsec: wholeSeconds ? 0 : 1)
+            info.st_ctimespec.tv_nsec = 1
             let version = check == "-" ? nil : FileVersion(file: info)
             guard rule.shouldReload(version) else { return " " }
             if failing?.contains(position) != true {
