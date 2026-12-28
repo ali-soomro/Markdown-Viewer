@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 /// Real files. ReloadRuleTests checks when exactly a change counts.
@@ -134,11 +135,11 @@ final class FileWatcherTests: XCTestCase {
             return decoded.last ?? ""
         }
         watcher.start(url: file, shown: "one", interval: 3600) { seen.append($0) }
-        await check(watcher, times: 2)
+        await check(watcher, times: 3)
         XCTAssertEqual(seen, [])
         for text in ["another", "another", "one"] {
             try Data(text.utf8).write(to: file, options: .atomic) // This is always another file.
-            await check(watcher, times: 2)
+            await check(watcher, times: 3)
         }
         XCTAssertEqual(decoded, ["one", "another", "another", "one"])
         XCTAssertEqual(seen, ["another", "one"])
@@ -420,6 +421,58 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(opened?.version.size, 12, "The version is that of the open file")
     }
 
+    func testAReadFileIsClosed() throws {
+        let pipe = folder.appendingPathComponent("pipe").path
+        XCTAssertEqual(mkfifo(pipe, 0o600), 0)
+        autoreleasepool {
+            XCTAssertNotNil(OpenFile(path: file.path)?.read())
+            XCTAssertNil(OpenFile(path: pipe))
+        }
+        let open = (0..<getdtablesize()).filter { descriptor in
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            return fcntl(descriptor, F_GETPATH, &path) == 0 && String(cString: path).contains(folder.lastPathComponent)
+        }
+        XCTAssertEqual(open, [])
+    }
+
+    func testOnlyANewTextStartsTheCountAgain() async throws {
+        for isEdited in [false, true] {
+            try write("one")
+            var info = stat()
+            info.st_mode = S_IFREG
+            let watcher = FileWatcher()
+            var seen: [String] = []
+            watcher.steps.look = { _ in FileVersion(file: info) }
+            watcher.steps.open = { path in
+                var opened = OpenFile(path: path)
+                if let version = FileVersion(file: info) { opened?.version = version }
+                return opened
+            }
+            info.st_size = 3
+            watcher.start(url: file, interval: 3600) { seen.append($0) }
+            for second in [1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1] {
+                info.st_mtimespec.tv_sec = second
+                await check(watcher, times: 1)
+            }
+            if isEdited { try write("two") }
+            await check(watcher, times: 1) // reads the file again
+            XCTAssertEqual(seen, isEdited ? ["one", "two"] : ["one"])
+            try write("three")
+            info.st_mtimespec.tv_sec = 4
+            await check(watcher, times: 1)
+            XCTAssertEqual(seen.last, isEdited ? "two" : "three")
+            await check(watcher, times: 1)
+            XCTAssertEqual(seen.last, "three")
+        }
+    }
+
+    func testALinkLeadsToTheFile() throws {
+        let link = folder.appendingPathComponent("link.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        XCTAssertEqual(FileVersion(path: link.path), FileVersion(path: file.path))
+        XCTAssertEqual(OpenFile(path: link.path)?.read(), Data("one".utf8))
+    }
+
     func testOnlyFilesAreOpened() async {
         XCTAssertNil(OpenFile(path: folder.path))
         let pipe = folder.appendingPathComponent("pipe").path
@@ -448,7 +501,8 @@ final class FileWatcherTests: XCTestCase {
         try write("another")
         try await wait { document.text == "another" }
         XCTAssertEqual(updates, 1)
-        withExtendedLifetime(page) {}
+        page.update(EmptyView())
+        try await wait { watcher.watch == nil }
     }
 
     func testTheViewFollowsItsDocumentAndFile() async throws {

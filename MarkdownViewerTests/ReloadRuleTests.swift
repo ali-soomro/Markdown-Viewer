@@ -5,6 +5,8 @@ import XCTest
 final class ReloadRuleTests: XCTestCase {
     func testAChangeCountsOnceTheFileStaysTheSame() {
         XCTAssertEqual(reloads("aabbb"), " ! ! ")
+        XCTAssertEqual(reloads("aab-bb"), " !   !", "Without a gap")
+        XCTAssertEqual(reloads("aab.bb"), " !   !")
     }
 
     func testAFileThatKeepsChangingIsReloadedAtEveryThirdCheck() {
@@ -24,6 +26,8 @@ final class ReloadRuleTests: XCTestCase {
 
     func testAReloadThatFailedIsTriedAgain() {
         XCTAssertEqual(reloads("aabb-----bbb", failing: 3...3), " ! !     !  ")
+        XCTAssertEqual(reloads("aabcdefgh", failing: 4...4), " !  !!  !")
+        XCTAssertEqual(reloads("aa..........", failing: 10...10), " !        !!")
     }
 
     func testAnEmptyFileIsNoneOfTheThreeChanges() {
@@ -38,6 +42,7 @@ final class ReloadRuleTests: XCTestCase {
 
     func testAnEmptyFileGetsTheFullTimeAgainAfterItWasMissing() {
         XCTAssertEqual(reloads("aa........-........."), " !                 !")
+        XCTAssertEqual(reloads("aa....b.........."), " !             ! ", "Or had text")
     }
 
     func testNewTextAfterAnEmptyFileCountsLikeAnyChange() {
@@ -89,11 +94,15 @@ final class ReloadRuleTests: XCTestCase {
         }
     }
 
-    /// The checks at the positions in `failing` lead to a reload that cannot read the file.
+    func testATouchedFileIsReadOnceAndStartsTheCountAgain() {
+        XCTAssertEqual(reloads("aaAAAbcd"), " ! !   !")
+    }
+
+    /// An upper-case letter is the same text after a touch. The checks at the positions in `failing` lead to a reload that cannot read the file.
     private func reloads(_ checks: String, failing: ClosedRange<Int>? = nil, wholeSeconds: Bool = false,
                          newTextAt found: Int? = nil) -> String {
         var rule = ReloadRule()
-        var shown: FileVersion?
+        var shown = ""
         return String(checks.enumerated().map { position, check -> Character in
             var info = stat()
             info.st_mode = S_IFREG
@@ -103,8 +112,8 @@ final class ReloadRuleTests: XCTestCase {
             let version = check == "-" ? nil : FileVersion(file: info)
             guard rule.shouldReload(version) else { return " " }
             if failing?.contains(position) != true {
-                rule.didReload(version, isNew: version != shown || position == found)
-                shown = version
+                rule.didReload(version, isNew: check.lowercased() != shown || position == found)
+                shown = check.lowercased()
             }
             return "!"
         })

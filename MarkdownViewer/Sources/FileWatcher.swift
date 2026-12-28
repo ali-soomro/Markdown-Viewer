@@ -168,6 +168,5 @@ struct ReloadRule {
         if isNew || version != reloaded { checksWithNews = 0 }
         reloaded = version
         checks = 0
-        emptyChecks = 0
     }
 }
