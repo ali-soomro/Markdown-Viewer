@@ -48,6 +48,7 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertEqual(reloads("aaaaaaaaaaa-aaaaaaaaaaaa", wholeSeconds: true), " !          !         ! ")
         XCTAssertEqual(reloads("aaaa-aaaaaaa", wholeSeconds: true), " !         !", "All checks count")
         XCTAssertEqual(reloads("aabacaaaaaaad", wholeSeconds: true), " !         !!", "It is none of the three changes and does not hide any")
+        XCTAssertEqual(reloads("aabacaaaaaaadd", wholeSeconds: true, newTextAt: 11), " !         ! !", "Unless it finds a new text")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaa", failing: 11...12, wholeSeconds: true), " !         !!! ")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaaaaaaaaaaa"), " !                      ")
     }
@@ -89,8 +90,10 @@ final class ReloadRuleTests: XCTestCase {
     }
 
     /// The checks at the positions in `failing` lead to a reload that cannot read the file.
-    private func reloads(_ checks: String, failing: ClosedRange<Int>? = nil, wholeSeconds: Bool = false) -> String {
+    private func reloads(_ checks: String, failing: ClosedRange<Int>? = nil, wholeSeconds: Bool = false,
+                         newTextAt found: Int? = nil) -> String {
         var rule = ReloadRule()
+        var shown: FileVersion?
         return String(checks.enumerated().map { position, check -> Character in
             var info = stat()
             info.st_mode = S_IFREG
@@ -99,7 +102,10 @@ final class ReloadRuleTests: XCTestCase {
             info.st_mtimespec = timespec(tv_sec: Int(check.asciiValue!), tv_nsec: wholeSeconds ? 0 : 1)
             let version = check == "-" ? nil : FileVersion(file: info)
             guard rule.shouldReload(version) else { return " " }
-            if failing?.contains(position) != true { rule.didReload(version) }
+            if failing?.contains(position) != true {
+                rule.didReload(version, isNew: version != shown || position == found)
+                shown = version
+            }
             return "!"
         })
     }

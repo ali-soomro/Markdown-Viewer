@@ -443,7 +443,7 @@ final class FileWatcherTests: XCTestCase {
         let subscription = document.objectWillChange.sink { updates += 1 }
         defer { subscription.cancel() }
         let page = PageHost(ContentView(document: document, fileURL: file, watcher: watcher))
-        try await wait { comparisons == 1 }
+        try await wait { comparisons >= 1 }
         XCTAssertEqual(updates, 0)
         try write("another")
         try await wait { document.text == "another" }

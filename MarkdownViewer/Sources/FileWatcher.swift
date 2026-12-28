@@ -70,9 +70,10 @@ final class Watch {
         // If it is another file by now, or cannot be read, the next check decides again.
         guard rule.shouldReload(version), let file = steps.open(url.path), file.version == version,
               let data = file.read() else { return }
-        rule.didReload(version)
         let text = steps.decode(data) // here, because it can take long, and so can the comparison
-        if let shown, steps.isSame(text, shown) { return }
+        let isNew = shown.map { !steps.isSame(text, $0) } ?? true
+        rule.didReload(version, isNew: isNew)
+        guard isNew else { return }
         shown = text
         isReporting = true
         DispatchQueue.main.async { [self] in
@@ -162,8 +163,9 @@ struct ReloadRule {
         return isSettled || checksWithNews > 2
     }
 
-    mutating func didReload(_ version: FileVersion?) {
-        if version != reloaded { checksWithNews = 0 }
+    /// The text can be new although the version is not, and the other way round.
+    mutating func didReload(_ version: FileVersion?, isNew: Bool) {
+        if isNew || version != reloaded { checksWithNews = 0 }
         reloaded = version
         checks = 0
         emptyChecks = 0
