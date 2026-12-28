@@ -84,38 +84,51 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(reports, 2, "The file has changed since the first report was due")
     }
 
-    func testAFileThatCannotBeOpenedIsTriedAgain() async throws {
+    func testAFileThatCannotBeOpenedOrReadIsTriedAgain() async throws {
         let watcher = FileWatcher()
         var seen: [String] = [], attempts = 0
         watcher.openFile = { path in
             attempts += 1
-            return attempts > 1 ? OpenFile(path: path) : nil
+            var opened = OpenFile(path: path)
+            if attempts == 2 { opened?.read = { nil } }
+            return attempts == 1 ? nil : opened
         }
         watcher.start(url: file, interval: 3600) { seen.append(String(decoding: $0, as: UTF8.self)) }
-        await check(watcher, times: 2)
+        await check(watcher, times: 3)
+        XCTAssertEqual(attempts, 2)
         XCTAssertEqual(seen, [])
         await check(watcher, times: 1)
         XCTAssertEqual(seen, ["one"])
     }
 
-    func testAFileThatChangesJustBeforeOrAfterItIsOpenedHasToSettleFirst() async throws {
-        for text in ["", "three"] {
-            try write("one")
-            let watcher = FileWatcher()
-            var seen: [String] = [], isFirst = true
-            watcher.openFile = { path in
-                defer { isFirst = false }
-                // Emptied after it was opened, or another file before that.
-                let opened = text.isEmpty ? OpenFile(path: path) : nil
-                if isFirst { try? Data(text.utf8).write(to: self.file, options: text.isEmpty ? [] : .atomic) }
-                return opened ?? OpenFile(path: path)
-            }
-            watcher.start(url: file, interval: 3600) { seen.append(String(decoding: $0, as: UTF8.self)) }
-            await check(watcher, times: 2)
-            XCTAssertEqual(seen, [], "'\(text)' was shown at once")
-            await check(watcher, times: text.isEmpty ? 9 : 2)
-            XCTAssertEqual(seen, [text])
+    /// What the watcher shows if the file is changed at the moment it is opened.
+    private func seen(after change: @escaping () throws -> Void, beforeOpening: Bool, checks: Int) async throws -> [[String]] {
+        try write("one")
+        let watcher = FileWatcher()
+        var seen: [String] = [], isFirst = true
+        watcher.openFile = { path in
+            defer { isFirst = false }
+            if isFirst && beforeOpening { try? change() }
+            let opened = OpenFile(path: path)
+            if isFirst && !beforeOpening { try? change() }
+            return opened
         }
+        watcher.start(url: file, interval: 3600) { seen.append(String(decoding: $0, as: UTF8.self)) }
+        await check(watcher, times: 2)
+        let atOnce = seen
+        await check(watcher, times: checks)
+        return [atOnce, seen]
+    }
+
+    func testOnlyTheVersionThatWasCheckedIsShown() async throws {
+        let replace = { try Data("another".utf8).write(to: self.file, options: .atomic) }
+        let replacedBefore = try await seen(after: replace, beforeOpening: true, checks: 2)
+        XCTAssertEqual(replacedBefore, [[], ["another"]])
+        let replacedAfter = try await seen(after: replace, beforeOpening: false, checks: 2)
+        XCTAssertEqual(replacedAfter, [["one"], ["one", "another"]], "It reads the file that it has opened")
+        let empty = { try Data().write(to: self.file) }
+        let emptiedAfter = try await seen(after: empty, beforeOpening: false, checks: 8)
+        XCTAssertEqual(emptiedAfter, [[], []], "An empty file has to wait")
     }
 
     func testAnOpenFileStaysTheSameWhateverHappensAtItsPath() throws {
@@ -138,24 +151,34 @@ final class FileWatcherTests: XCTestCase {
     func testTheViewFollowsItsDocumentAndFile() async throws {
         let first = MarkdownDocument(), second = MarkdownDocument()
         let page = PageHost(ContentView(document: first, fileURL: file))
-        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'one'")
+        try await wait { first.text == "one" }
         // SwiftUI can replace the document object of a window.
         page.update(ContentView(document: second, fileURL: file))
+        try await wait { second.text == "one" }
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'one'")
+
+        let other = folder.appendingPathComponent("b.md")
+        try Data("other".utf8).write(to: other)
+        page.update(ContentView(document: second, fileURL: other))
+        try await wait { second.text == "other" }
         try write("two")
-        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'two'")
-        XCTAssertEqual(first.text, "one")
+        try await oldWatchesHadTime()
+        XCTAssertEqual([first.text, second.text], ["one", "other"])
 
         page.update(ContentView(document: second, fileURL: nil))
-        try write("three")
-        // An old watch would need two checks. Five new ones, one after the other, take longer than that.
+        try Data("changed".utf8).write(to: other)
+        try await oldWatchesHadTime()
+        XCTAssertEqual(second.text, "other")
+    }
+
+    /// An old watch would need two checks. Five new ones, one after the other, take longer than that.
+    private func oldWatchesHadTime() async throws {
         for _ in 1...5 {
             var isNoticed = false
-            let other = FileWatcher()
-            other.start(url: file) { _ in isNoticed = true }
+            let watcher = FileWatcher()
+            watcher.start(url: file) { _ in isNoticed = true }
             try await wait { isNoticed }
         }
-        XCTAssertEqual(second.text, "two")
     }
 
     private func check(_ watcher: FileWatcher, times: Int) async {

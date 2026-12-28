@@ -58,9 +58,9 @@ private final class Watch {
     private func check() {
         guard !isReporting else { return }
         let version = FileVersion(path: url.path)
-        // If it is another file or empty by now, or cannot be read, the next check decides again.
+        // If it is another file by now, or cannot be read, the next check decides again.
         guard rule.shouldReload(version), let file = openFile(url.path), file.version == version,
-              let data = file.read(), data.isEmpty == file.version.isEmpty else { return }
+              let data = file.read() else { return }
         rule.didReload(version)
         isReporting = true
         DispatchQueue.main.async { [self] in
@@ -73,20 +73,21 @@ private final class Watch {
 /// A file that stays the same one while it is read, whatever happens at its path.
 struct OpenFile {
     let version: FileVersion
-    private let handle: FileHandle
+    /// Nil if it cannot be read, or if it is emptied meanwhile.
+    var read: () -> Data?
 
     init?(path: String) {
         // Without O_NONBLOCK, opening a pipe that has taken the place of the file would wait for its writer.
         let descriptor = open(path, O_RDONLY | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
-        handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, let version = FileVersion(file: info) else { return nil }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        guard let version = FileVersion(descriptor: descriptor) else { return nil }
         self.version = version
-    }
-
-    func read() -> Data? {
-        do { return try handle.readToEnd() ?? Data() } catch { return nil }
+        read = {
+            guard let data = try? handle.readToEnd() ?? Data(),
+                  FileVersion(descriptor: handle.fileDescriptor)?.isEmpty == version.isEmpty else { return nil }
+            return data
+        }
     }
 }
 
@@ -104,6 +105,12 @@ struct FileVersion: Equatable {
         canMissEdits = info.st_mtimespec.tv_nsec == 0
         numbers = [Int(info.st_dev), Int(truncatingIfNeeded: info.st_ino), Int(info.st_size),
                    info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+    }
+
+    init?(descriptor: Int32) {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { return nil }
+        self.init(file: info)
     }
 
     /// Nil if there is no file.
