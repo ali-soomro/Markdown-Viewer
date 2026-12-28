@@ -58,29 +58,40 @@ final class FileWatcherTests: XCTestCase {
         }
     }
 
-    /// A busy computer can make a check late, so this tries again until three in a row are on time.
-    func testChecksFourTimesASecond() async throws {
-        XCTAssertEqual(FileWatcher.interval, 0.25)
-        for _ in 1...40 {
-            let watcher = FileWatcher()
-            let isDone = expectation(description: "Three checks")
-            var times: [ContinuousClock.Instant] = [] // only used by the checks, until there are four
-            watcher.steps.look = { path in
-                if times.count < 4 {
-                    times.append(ContinuousClock.now)
-                    if times.count == 4 { isDone.fulfill() }
-                }
-                return FileVersion(path: path)
-            }
-            times = [ContinuousClock.now]
-            watcher.start(url: file) { _ in }
-            await fulfillment(of: [isDone], timeout: 60)
-            watcher.stop()
-            guard times.count == 4 else { return }
-            XCTAssertGreaterThan(times[3] - times[0], .milliseconds(700), "Three quarters of a second")
-            if zip(times, times.dropFirst()).allSatisfy({ $1 - $0 < .milliseconds(280) }) { return }
+    /// How punctual the timer is depends on the computer, so this checks what it is told. Other tests show that it works.
+    func testChecksFourTimesASecond() throws {
+        let watcher = FileWatcher()
+        var asked: (first: DispatchTime, interval: TimeInterval)?
+        watcher.steps.schedule = { timer, first, interval in
+            asked = (first, interval)
+            timer.schedule(deadline: first, repeating: interval)
         }
-        XCTFail("The checks never came in time")
+        let before = DispatchTime.now()
+        watcher.start(url: file) { _ in }
+        let after = DispatchTime.now()
+        let timer = try XCTUnwrap(asked)
+        XCTAssertGreaterThanOrEqual(timer.first, before + 0.25)
+        XCTAssertLessThanOrEqual(timer.first, after + 0.25)
+        XCTAssertEqual(timer.interval, 0.25)
+    }
+
+    /// Looking at a file on a network volume that does not answer can take for ever.
+    func testAWatchThatIsStuckDoesNotStopTheNextOne() async throws {
+        let watcher = FileWatcher()
+        let isStuck = expectation(description: "The first watch looks at the file")
+        let answer = DispatchSemaphore(value: 0)
+        defer { answer.signal() }
+        watcher.steps.look = { _ in
+            isStuck.fulfill()
+            answer.wait()
+            return nil
+        }
+        var seen: [String] = []
+        watcher.start(url: file) { _ in XCTFail("This watch has ended") }
+        await fulfillment(of: [isStuck], timeout: 20)
+        watcher.steps = FileWatcher.Steps()
+        watcher.start(url: file) { seen.append($0) }
+        try await wait { seen == ["one"] }
     }
 
     func testOnlyTheReportIsOnTheMainThread() async throws {
@@ -246,15 +257,16 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(emptiedAfter, [[], []], "An empty file has to wait")
     }
 
-    func testAFileThatKeepsChangingIsShownAtTheThirdCheck() async throws {
+    func testAFileThatKeepsChangingIsShownAtEveryThirdCheck() async throws {
         let watcher = FileWatcher()
         var seen: [String] = []
         watcher.start(url: file, interval: 3600) { seen.append($0) }
-        for text in ["1", "12", "123", "1234"] {
+        await check(watcher, times: 2)
+        for text in ["1", "12", "123", "1234", "12345", "123456"] {
             try write(text)
             await check(watcher, times: 1)
         }
-        XCTAssertEqual(seen, ["123"])
+        XCTAssertEqual(seen, ["one", "123", "123456"])
     }
 
     func testOtherEncodingsAreDecoded() async throws {

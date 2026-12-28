@@ -11,15 +11,15 @@ final class FileWatcher: ObservableObject {
         var look: (String) -> FileVersion? = { FileVersion(path: $0) }
         var open: (String) -> OpenFile? = { OpenFile(path: $0) }
         var decode: (Data) -> String = TextDecoder.decode
+        var schedule: (DispatchSourceTimer, DispatchTime, TimeInterval) -> Void = { $0.schedule(deadline: $1, repeating: $2) }
     }
 
-    static let interval: TimeInterval = 0.25
     var steps = Steps()
     private(set) var watch: Watch?
 
     deinit { stop() }
 
-    func start(url: URL, interval: TimeInterval = FileWatcher.interval, onChange: @escaping (String) -> Void) {
+    func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping (String) -> Void) {
         stop()
         watch = Watch(url: url, steps: steps, interval: interval, onChange: onChange)
     }
@@ -50,7 +50,7 @@ final class Watch {
         self.steps = steps
         self.onChange = onChange
         timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + interval, repeating: interval)
+        steps.schedule(timer, .now() + interval, interval)
         timer.setEventHandler { [weak self] in self?.check() }
         timer.resume()
     }
