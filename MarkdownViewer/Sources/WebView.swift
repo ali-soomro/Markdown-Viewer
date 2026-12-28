@@ -32,6 +32,7 @@ struct WebView: NSViewRepresentable, Equatable {
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
+        context.coordinator.processEnded = processEnded
         context.coordinator.newest = newest
         newest.coordinator = context.coordinator
 
@@ -40,7 +41,6 @@ struct WebView: NSViewRepresentable, Equatable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.processEnded = processEnded
         context.coordinator.pendingMarkdown = markdown
         if context.coordinator.bridgeReady {
             context.coordinator.flush()

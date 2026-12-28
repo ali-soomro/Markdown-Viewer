@@ -9,8 +9,8 @@ final class PageRecoveryTests: XCTestCase {
     private var old: URL { root.appendingPathComponent("old", isDirectory: true) }
     private var new: URL { root.appendingPathComponent("new", isDirectory: true) }
 
-    private let document = MarkdownDocument(), start = ContinuousClock.now
-    private var last = "start"
+    private let start = ContinuousClock.now
+    private var document = MarkdownDocument(), last = "start"
 
     override func setUpWithError() throws {
         for (folder, width) in [(old, 10), (new, 20)] {
@@ -66,16 +66,20 @@ final class PageRecoveryTests: XCTestCase {
         for (before, text) in [("caf\u{E9}", "cafe\u{301}"), ("cafe\u{301}", "caf\u{E9}")] {
             // An edit starts the count again, so these are never too many.
             for edit in ["one", before] {
-                for _ in 1...3 { try await endProcess(of: page) }
-                try await waitUntilShown(last, from: old, on: page)
+                for _ in 1...3 {
+                    try await endProcess(of: page)
+                    try await waitUntilShown(last, from: old, on: page)
+                }
                 let webView = try page.webView
                 update(page, to: edit, in: old)
                 last = edit
                 try await waitUntilShown(edit, from: old, on: page)
                 XCTAssertIdentical(try page.webView, webView)
             }
-            for _ in 1...3 { try await endProcess(of: page) }
-            try await waitUntilShown(last, from: old, on: page)
+            for _ in 1...3 {
+                try await endProcess(of: page)
+                try await waitUntilShown(last, from: old, on: page)
+            }
             let webView = try page.webView, coordinator = try page.coordinator, processEnded = coordinator.processEnded
             let isCounted = expectation(description: "The app has decided what to do")
             coordinator.processEnded = {
@@ -93,31 +97,62 @@ final class PageRecoveryTests: XCTestCase {
         }
     }
 
-    /// The move comes after the last end that gets a new page, and after the first that does not.
-    func testAMoveStartsTheCountAgainAndThenEditsKeepThePage() async throws {
-        for (count, from, to) in [(3, old, new), (4, new, old)] {
-            let page = open("text", in: from)
-            try await waitUntilShown("text", from: from, on: page)
+    /// After three ends the next one would be too many, and after four the window is empty.
+    func testAMoveStartsTheCountAgain() async throws {
+        for (count, folders) in [(3, [new]), (3, [new, old]), (4, [new])] {
+            let page = open("text", in: old)
+            try await waitUntilShown("text", from: old, on: page)
             for end in 1...count { try await reportEnd(of: page, bringsNewPage: end < 4) }
-            update(page, to: "text", in: to)
-            try await waitUntilShown("text", from: to, on: page)
+            for folder in folders {
+                update(page, to: "text", in: folder)
+                try await waitUntilShown("text", from: folder, on: page)
+            }
             for end in 1...4 { try await reportEnd(of: page, bringsNewPage: end < 4) }
-            update(page, to: "after", in: to)
-            try await waitUntilShown("after", from: to, on: page)
-            let webView = try page.webView
-            update(page, to: "later", in: to)
-            try await waitUntilShown("later", from: to, on: page)
-            XCTAssertIdentical(try page.webView, webView)
         }
     }
 
-    /// SwiftUI tells the view about the edit a moment later.
-    func testAnEndRightAfterAnEditCountsForTheNewText() async throws {
-        let page = open("before", in: old)
-        try await waitUntilShown("before", from: old, on: page)
-        for _ in 1...3 { try await reportEnd(of: page, bringsNewPage: true) }
-        document.text = markdown("after")
+    func testAfterTooManyEndsOneEditMakesANewPageAndTheNextKeepsIt() async throws {
+        let page = open("text", in: old)
+        try await waitUntilShown("text", from: old, on: page)
         for end in 1...4 { try await reportEnd(of: page, bringsNewPage: end < 4) }
+        let empty = try page.webView
+        update(page, to: "after", in: old)
+        try await waitUntilShown("after", from: old, on: page)
+        let webView = try page.webView
+        XCTAssertNotIdentical(webView, empty)
+        update(page, to: "later", in: old)
+        try await waitUntilShown("later", from: old, on: page)
+        XCTAssertIdentical(try page.webView, webView)
+    }
+
+    /// SwiftUI only compares what there is when it updates the view.
+    func testAnEditThatIsUndoneAtOnceBringsTheDocumentBackToo() async throws {
+        let page = open("text", in: old)
+        try await waitUntilShown("text", from: old, on: page)
+        for end in 1...4 { try await reportEnd(of: page, bringsNewPage: end < 4) }
+        let empty = try page.webView
+        for text in ["other", "text"] { document.text = markdown(text) }
+        for _ in 0..<1500 where (try? page.webView) ?? empty === empty { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNotIdentical(try page.webView, empty)
+        try await waitUntilShown("text", from: old, on: page)
+    }
+
+    /// SwiftUI tells the view about the edit a moment later. It may also have made another object for the same document.
+    func testAnEndRightAfterAnEditCountsForTheNewText() async throws {
+        for isOtherObject in [false, true] {
+            let page = open("before", in: old)
+            try await waitUntilShown("before", from: old, on: page)
+            for _ in 1...3 { try await reportEnd(of: page, bringsNewPage: true) }
+            if isOtherObject {
+                let webView = try page.webView
+                document = MarkdownDocument()
+                update(page, to: "before", in: old)
+                try await Task.sleep(nanoseconds: 200_000_000)
+                XCTAssertIdentical(try page.webView, webView)
+            }
+            document.text = markdown("after")
+            for end in 1...4 { try await reportEnd(of: page, bringsNewPage: end < 4) }
+        }
     }
 
     func testAnOldPageDoesNotReplaceTheNewOne() async throws {
@@ -126,15 +161,13 @@ final class PageRecoveryTests: XCTestCase {
         let oldView = try page.webView, oldCoordinator = try page.coordinator
         update(page, to: "text", in: new)
         try await waitUntilShown("text", from: new, on: page)
-        let webView = try page.webView
-        XCTAssertNotIdentical(webView, oldView)
+        XCTAssertNotIdentical(try page.webView, oldView)
+        oldCoordinator.processEnded = { XCTFail("The old page does not matter any more") }
         oldCoordinator.webViewWebContentProcessDidTerminate(oldView)
-        try await Task.sleep(nanoseconds: 500_000_000)
-        XCTAssertIdentical(try page.webView, webView)
     }
 
     /// SwiftUI makes the new page before it lets go of the old one.
-    func testOnlyTheNewestPageReportsItsEnd() throws {
+    func testOnlyTheNewestPageReportsItsEnd() async throws {
         let newest = WebView.NewestPage()
         var ended: [Int] = [], coordinators: [WebView.Coordinator] = []
         func pages(_ count: Int) -> some View {
@@ -146,12 +179,12 @@ final class PageRecoveryTests: XCTestCase {
             }
         }
         let host = PageHost(VStack { pages(1) })
-        coordinators[0].webViewWebContentProcessDidTerminate(try host.webView)
-        XCTAssertEqual(ended, [0])
-        host.update(VStack { pages(2) })
-        XCTAssertEqual(coordinators.count, 2)
-        for coordinator in coordinators { coordinator.webViewWebContentProcessDidTerminate(try XCTUnwrap(coordinator.webView)) }
-        XCTAssertEqual(ended, [0, 1])
+        for (count, expected) in [(1, [0]), (2, [0, 1])] {
+            host.update(VStack { pages(count) })
+            for _ in 0..<1500 where coordinators.count < count || coordinators.last?.webView?.window == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+            for coordinator in coordinators { coordinator.webViewWebContentProcessDidTerminate(try XCTUnwrap(coordinator.webView)) }
+            XCTAssertEqual(ended, expected)
+        }
     }
 
     func testThePageTakesTheKeyboardOnlyWhenNothingElseHasIt() async throws {
@@ -178,15 +211,17 @@ final class PageRecoveryTests: XCTestCase {
     }
 
     func testOnlyTheLastMinuteCounts() {
-        let start = ContinuousClock.now, text = Shown(folder: nil, text: "text"), edited = Shown(folder: nil, text: "edited")
+        let start = ContinuousClock.now
         var ends = ProcessEnds()
+        ends.show("text")
         for (second, pages) in [(0, 1), (30, 2), (59, 3), (61, 4), (62, 4), (200, 4)] {
-            ends.add(at: start + .seconds(second), showing: text)
+            ends.add(at: start + .seconds(second))
+            ends.show("text") // the same, so it does not matter
             XCTAssertEqual(ends.pages, pages, "\(second)")
         }
-        ends.startAgain(showing: edited) // Only this ends the wait after too many.
+        ends.show("edited") // Only this ends the wait after too many.
         XCTAssertEqual(ends.pages, 5)
-        ends.add(at: start + .seconds(201), showing: edited)
+        ends.add(at: start + .seconds(201))
         XCTAssertEqual(ends.pages, 6)
     }
 
