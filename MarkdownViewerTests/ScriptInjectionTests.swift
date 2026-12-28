@@ -122,29 +122,28 @@ final class ScriptInjectionTests: XCTestCase {
         try await forEachDestination { page, destination in page.update(markdown: self.redirect(to: destination)) }
     }
 
-    /// The document is there from the start, and the last address is the page's own, which WebKit takes for a reload.
-    /// Rendering again because of that would bring the redirect back, and so on.
+    /// The page is rendered when it is ready, and once more when it has loaded. Both times a diagram tries to redirect it.
+    /// The last address is the page's own, which WebKit takes for a reload. Rendering again because of that would bring the
+    /// redirect back, and so on.
     func testDiagramInTheFirstDocumentCannotRedirectThePage() async throws {
         let folder = URL(fileURLWithPath: "/System/Library/CoreServices", isDirectory: true)
         for destination in ["about:blank", "http://127.0.0.1/", folder.absoluteString] {
             let coordinator = RecordingCoordinator()
-            let page = PageHost(WebView(markdown: redirect(to: destination), baseDirectory: folder, newCoordinator: { coordinator }))
-            // The page is rendered once more when it has loaded. Wait until that has drawn the diagram and tried to redirect.
-            for _ in 0..<1500 where coordinator.decisionsBeforeFinish == nil { try await Task.sleep(nanoseconds: 20_000_000) }
-            let earlier = try XCTUnwrap(coordinator.decisionsBeforeFinish, "The page never finished loading")
-            try await page.wait(until: "document.querySelector('#content .mermaid svg') && !document.querySelector('.mermaid-src')", timeout: 30)
-            for _ in 0..<500 where coordinator.decisions.count <= earlier { try await Task.sleep(nanoseconds: 20_000_000) }
-            XCTAssertGreaterThan(coordinator.decisions.count, earlier, "The last render did not try to redirect")
+            coordinator.lastMarkdown = redirect(to: destination)
+            let page = PageHost(WebView(markdown: redirect(to: "http://127.0.0.1/first"), baseDirectory: folder, newCoordinator: { coordinator }))
+            for _ in 0..<1500 where !coordinator.decisions.dropFirst().contains(where: { $0.url?.absoluteString == destination }) {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
             try await Task.sleep(nanoseconds: 500_000_000) // An allowed navigation shows its page only a while after.
             XCTAssertEqual(coordinator.decisions.first?.policy, .allow, "The template")
             let redirects = coordinator.decisions.dropFirst()
-            XCTAssertFalse(redirects.isEmpty, "Nothing tried to redirect, so this proves nothing")
+            XCTAssertTrue(redirects.contains { $0.url?.absoluteString == destination }, "The last render did not try to redirect")
             for redirect in redirects {
-                XCTAssertEqual(redirect.url?.absoluteString, destination)
+                XCTAssertTrue([destination, "http://127.0.0.1/first"].contains(redirect.url?.absoluteString), "\(redirect)")
                 XCTAssertEqual(redirect.policy, .cancel)
             }
             XCTAssertEqual(coordinator.commits, 1, "Only the template")
-            XCTAssertLessThanOrEqual(coordinator.renders, 2, "Once when the page is ready, and once when it has loaded")
+            XCTAssertEqual(coordinator.renders, 2)
             try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
         }
     }
@@ -171,8 +170,10 @@ final class ScriptInjectionTests: XCTestCase {
 
     /// WebKit would load a web address that is dropped on the page, maybe even before the template.
     func testNothingCanBeDroppedOnThePage() async throws {
-        let page = PageHost(markdown: "text")
+        let coordinator = RecordingCoordinator()
+        let page = PageHost(WebView(markdown: "text", baseDirectory: nil, newCoordinator: { coordinator }))
         try await page.wait(until: "document.querySelector('#content p')")
+        XCTAssertEqual(coordinator.firstDraggedTypes, [])
         try await page.settle()
         XCTAssertEqual(try page.webView.registeredDraggedTypes, [])
     }

@@ -74,8 +74,14 @@ final class RecordingCoordinator: WebView.Coordinator {
     /// The decision about that frame, which it only gets from `answerFirstFrame`. Until then, the page cannot finish loading.
     private(set) var answerForFirstFrame: (() -> Void)?
 
+    /// The document that the page shows from the moment it has finished loading.
+    var lastMarkdown: String?
+    /// What can be dropped on the page before it loads anything.
+    private(set) var firstDraggedTypes: [NSPasteboard.PasteboardType]?
+
     override weak var webView: WKWebView? {
         didSet {
+            firstDraggedTypes = webView?.registeredDraggedTypes
             guard let firstFrame else { return }
             let source = "{ const f = document.createElement('iframe'); f.src = '\(firstFrame)'; document.documentElement.append(f); }"
             webView?.configuration.userContentController.addUserScript(
@@ -107,7 +113,10 @@ final class RecordingCoordinator: WebView.Coordinator {
     }
 
     override func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if decisionsBeforeFinish == nil { decisionsBeforeFinish = decisions.count }
+        if decisionsBeforeFinish == nil {
+            decisionsBeforeFinish = decisions.count
+            if let lastMarkdown { pendingMarkdown = lastMarkdown }
+        }
         super.webView(webView, didFinish: navigation)
     }
 

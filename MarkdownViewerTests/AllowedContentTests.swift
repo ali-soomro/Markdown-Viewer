@@ -38,6 +38,24 @@ final class AllowedContentTests: XCTestCase {
         """)
     }
 
+    /// Nothing answers at these addresses. The policy decides before that, and addresses that it does not
+    /// allow show that it was asked about everything.
+    func testImagesStylesAndFontsFromTheWebAreNotBlocked() async throws {
+        let page = try await PageHost.recordingBlocked()
+        try await page.evaluate("""
+        document.getElementById('content').innerHTML = ['http', 'https', 'x-other'].map(scheme => {
+          const start = scheme + '://127.0.0.1:9/a';
+          return `<img src="${start}.png"><style>@import "${start}.css";</style>
+            <style>@font-face { font-family: ${scheme}; src: url(${start}.ttf) } .${scheme} { font-family: ${scheme} }</style><b class="${scheme}">text</b>`;
+        }).join(''); 0
+        """)
+        for kind in ["img", "style", "font"] {
+            try await page.wait(until: "window.__blocked.some(b => b.startsWith('\(kind)-src') && b.includes('x-other:'))", timeout: 20)
+        }
+        let blocked = try await page.evaluate("window.__blocked.filter(b => !b.includes('x-other:'))") as? [String]
+        XCTAssertEqual(blocked, [])
+    }
+
     /// Made for this test: a TrueType font in which every letter is the same wide box.
     private let boxesFont =
         "AAEAAAAKAIAAAwAgT1MvMldEWysAAACsAAAAYGNtYXAAbQE+AAABDAAAAKBnbHlmBCILLAAAAawAAAAkaGVhZGYeRAUAAAHQAAAANmhoZWEKKg" +
