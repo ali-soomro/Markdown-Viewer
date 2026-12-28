@@ -19,11 +19,11 @@ final class NeverWritesTests: XCTestCase {
         override func data(ofType typeName: String) throws -> Data { Data("new".utf8) }
     }
 
-    func testEverySaveIsRefusedBeforeItTouchesAFile() throws {
+    func testTheAppRefusesEverySaveBeforeItTouchesAFile() throws {
         let save = try XCTUnwrap(class_getInstanceMethod(NSDocument.self, #selector(NSDocument.save(to:ofType:for:completionHandler:))))
         let original = method_getImplementation(save)
         defer { method_setImplementation(save, original) }
-        NSDocument.refuseEverySave()
+        _ = MarkdownViewerApp()
 
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("old".utf8).write(to: file)
