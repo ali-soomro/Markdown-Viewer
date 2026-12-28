@@ -58,6 +58,7 @@ struct ProcessEnds {
     private(set) var pages = 0
 
     mutating func add(at time: ContinuousClock.Instant) {
+        guard !hasGivenUp else { return }
         recent = recent.filter { time - $0 < .seconds(60) } + [time]
         if !hasGivenUp { pages += 1 }
     }

@@ -63,9 +63,9 @@ final class PageRecoveryTests: XCTestCase {
     func testAfterTheFourthEndOnlyAnEditBringsTheDocumentBack() async throws {
         let page = open("start", in: old)
         try await waitUntilShown("start", from: old, on: page)
-        for text in ["caf\u{E9}", "cafe\u{301}"] {
+        for (before, text) in [("caf\u{E9}", "cafe\u{301}"), ("cafe\u{301}", "caf\u{E9}")] {
             // An edit starts the count again, so these are never too many.
-            for edit in ["one", "two"] {
+            for edit in ["one", before] {
                 for _ in 1...3 { try await endProcess(of: page) }
                 try await waitUntilShown(last, from: old, on: page)
                 let webView = try page.webView
@@ -90,10 +90,11 @@ final class PageRecoveryTests: XCTestCase {
 
     func testAMoveBringsTheDocumentBackTooAndThenEditsKeepThePage() async throws {
         let page = open("text", in: old)
+        try await waitUntilShown("text", from: old, on: page)
         for _ in 1...4 {
             let webView = try page.webView
             try page.coordinator.webViewWebContentProcessDidTerminate(webView)
-            for _ in 0..<50 where try page.webView === webView { try await Task.sleep(nanoseconds: 20_000_000) }
+            for _ in 0..<50 where (try? page.webView) ?? webView === webView { try await Task.sleep(nanoseconds: 20_000_000) }
         }
         update(page, to: "text", in: new)
         try await waitUntilShown("text", from: new, on: page)
@@ -105,6 +106,7 @@ final class PageRecoveryTests: XCTestCase {
 
     func testAnOldPageDoesNotReplaceTheNewOne() async throws {
         let page = open("text", in: old)
+        try await waitUntilShown("text", from: old, on: page)
         let oldView = try page.webView, oldCoordinator = try page.coordinator
         update(page, to: "text", in: new)
         try await waitUntilShown("text", from: new, on: page)
@@ -118,10 +120,14 @@ final class PageRecoveryTests: XCTestCase {
     func testOnlyTheLastMinuteCounts() {
         let start = ContinuousClock.now
         var ends = ProcessEnds()
-        for (second, pages) in [(0, 1), (30, 2), (59, 3), (61, 4), (62, 4), (89, 4), (123, 5)] {
+        for (second, pages) in [(0, 1), (30, 2), (59, 3), (61, 4), (62, 4), (200, 4)] {
             ends.add(at: start + .seconds(second))
             XCTAssertEqual(ends.pages, pages, "\(second)")
         }
+        ends.startAgain(hasNewPage: false) // Only this ends the wait after too many.
+        XCTAssertEqual(ends.pages, 5)
+        ends.add(at: start + .seconds(201))
+        XCTAssertEqual(ends.pages, 6)
     }
 
     private func markdown(_ text: String) -> String { "[\(text)](other.md) ![](a.png)" }
@@ -157,7 +163,7 @@ final class PageRecoveryTests: XCTestCase {
         let webView = try page.webView
         for _ in 0..<1500 where try processID(of: page) == 0 { try await Task.sleep(nanoseconds: 20_000_000) }
         try killProcess(of: page)
-        for _ in 0..<1500 where try page.webView === webView { try await Task.sleep(nanoseconds: 20_000_000) }
+        for _ in 0..<1500 where (try? page.webView) ?? webView === webView { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertNotIdentical(try page.webView, webView, "There should be a new page")
     }
 
