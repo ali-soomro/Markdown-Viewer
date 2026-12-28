@@ -41,6 +41,7 @@ final class Watch {
     /// Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
     private let queue = DispatchQueue(label: "FileWatcher")
     private let timer: DispatchSourceTimer
+    private var isStopped: Bool { timer.isCancelled }
     // Only used on `queue`.
     private var rule = ReloadRule()
     private var shown: String?
@@ -65,12 +66,14 @@ final class Watch {
     func checkNow() { queue.sync(execute: check) }
 
     private func check() {
-        guard !isReporting else { return }
+        guard !isReporting, !isStopped else { return }
+        // Each step can take long, so the watch may be stopped after it.
         let version = steps.look(url.path)
+        guard !isStopped, rule.shouldReload(version), let file = steps.open(url.path), !isStopped else { return }
         // If it is another file by now, or cannot be read, the next check decides again.
-        guard rule.shouldReload(version), let file = steps.open(url.path), file.version == version,
-              let data = file.read() else { return }
+        guard file.version == version, let data = file.read(), !isStopped else { return }
         let text = steps.decode(data) // here, because it can take long, and so can the comparison
+        guard !isStopped else { return }
         let isNew = shown.map { !steps.isSame(text, $0) } ?? true
         rule.didReload(version, isNew: isNew)
         guard isNew else { return }

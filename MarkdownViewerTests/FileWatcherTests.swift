@@ -79,19 +79,20 @@ final class FileWatcherTests: XCTestCase {
         XCTFail("The checks never came in time")
     }
 
-    /// A network volume that does not answer can stop any of these steps for ever. Here it takes five minutes.
+    /// A network volume that does not answer can stop any of these steps for ever. Here it takes 40 seconds.
     func testAWatchThatIsStuckDoesNotStopTheNextOneAndReportsNothingLater() async throws {
         for step in ["look", "open", "read", "decode"] {
             let watcher = FileWatcher()
             let isStuck = expectation(description: "The first watch is stuck at: \(step)")
             isStuck.assertForOverFulfill = false
             let answer = DispatchSemaphore(value: 0), lock = NSLock()
-            var hasGoneOn = false
+            var hasGoneOn = false, taken: [String] = []
             defer { answer.signal() }
             func wait(at name: String) {
+                lock.withLock { taken.append(name) }
                 guard name == step else { return }
                 isStuck.fulfill()
-                _ = answer.wait(timeout: .now() + 300)
+                _ = answer.wait(timeout: .now() + 40)
                 lock.withLock { hasGoneOn = true }
             }
             watcher.steps.look = { path in
@@ -119,12 +120,14 @@ final class FileWatcherTests: XCTestCase {
             watcher.steps = FileWatcher.Steps()
             watcher.start(url: file) { seen.append($0) }
             try await self.wait { seen == ["one"] }
-            XCTAssertFalse(lock.withLock { hasGoneOn }, "The first watch should still be stuck at: \(step)")
+            guard lock.withLock({ !hasGoneOn }) else { return XCTFail("The first watch should still be stuck at: \(step)") }
+            let steps = lock.withLock { taken }
 
             for _ in 1...3 { answer.signal() }
             for _ in 1...2 { stuck.checkNow() } // Even if it goes on, nobody hears of it.
             await reportsAreDone()
             XCTAssertEqual(seen, ["one"], step)
+            XCTAssertEqual(lock.withLock { taken }, steps, "It should not go on to another step after: \(step)")
         }
     }
 
@@ -352,26 +355,19 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(shownEmpty, [[], [""]])
     }
 
-    /// A watcher that waits for a pause in the changes would report nothing here. A busy computer can cause a pause, and
-    /// then the reports are counted from there again.
+    /// A watcher that waits for a pause in the changes would report nothing here.
     func testAFileThatKeepsChangingIsShownMeanwhile() async throws {
-        let watcher = FileWatcher(), handle = try FileHandle(forWritingTo: file), lock = NSLock()
-        var reports = 0, isOver = false
-        defer { lock.withLock { isOver = true } }
-        let isShown = expectation(description: "Three reports without a pause in the changes")
-        watcher.start(url: file) { _ in lock.withLock { reports += 1 } }
-        DispatchQueue(label: "Writer", qos: .userInteractive).async {
-            var last = ContinuousClock.now
-            while !lock.withLock({ isOver || reports >= 3 }) {
-                handle.write(Data("x".utf8))
-                let now = ContinuousClock.now
-                if now - last > .milliseconds(40) { lock.withLock { reports = 0 } }
-                last = now
-                usleep(5000)
-            }
-            if lock.withLock({ !isOver }) { isShown.fulfill() }
+        let watcher = FileWatcher(), file = file
+        var checks = 0
+        watcher.steps.look = { path in
+            checks += 1
+            try? Data("\(checks)".utf8).write(to: file)
+            return FileVersion(path: path)
         }
-        await fulfillment(of: [isShown], timeout: 60)
+        var seen: [String] = []
+        watcher.start(url: file) { seen.append($0) }
+        try await wait { seen.count >= 3 }
+        XCTAssertEqual(seen.prefix(3), ["3", "6", "9"])
     }
 
     func testAFileThatKeepsChangingIsShownAtEveryThirdCheck() async throws {
