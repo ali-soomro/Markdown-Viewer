@@ -359,18 +359,11 @@ final class FileWatcherTests: XCTestCase {
     /// third check is opened. A watcher that waits for a pause, or for the same version twice, would report nothing here.
     func testAFileThatIsWrittenWithoutAPauseIsShownMeanwhile() async throws {
         let watcher = FileWatcher(), handle = try FileHandle(forWritingTo: file), condition = NSCondition()
+        try handle.seekToEnd() // Each write makes the file longer, so it is another version whatever the time says.
         var writes = 0, writesAtLastLook = 0, looks = 0, isBeingOpened = false, isOver = false
-        func locked<Result>(_ change: () -> Result) -> Result {
-            condition.lock()
-            defer {
-                condition.broadcast()
-                condition.unlock()
-            }
-            return change()
-        }
-        defer { locked { isOver = true } }
+        defer { condition.change { isOver = true } }
         watcher.steps.look = { path in
-            locked {
+            condition.change {
                 while writes == writesAtLastLook && !isOver { condition.wait() }
                 writesAtLastLook = writes
                 looks += 1
@@ -380,11 +373,11 @@ final class FileWatcherTests: XCTestCase {
         }
         watcher.steps.open = { path in
             let opened = OpenFile(path: path)
-            locked { isBeingOpened = false }
+            condition.change { isBeingOpened = false }
             return opened
         }
         DispatchQueue(label: "Writer", qos: .userInteractive).async {
-            while locked({
+            while condition.change({
                 while isBeingOpened && !isOver { condition.wait() }
                 handle.write(Data("x".utf8))
                 writes += 1
@@ -392,7 +385,7 @@ final class FileWatcherTests: XCTestCase {
             }) { usleep(10_000) }
         }
         var looksAtReports: [Int] = []
-        watcher.start(url: file) { _ in looksAtReports.append(locked { looks }) }
+        watcher.start(url: file) { _ in looksAtReports.append(condition.change { looks }) }
         try await wait { looksAtReports.count >= 2 }
         XCTAssertEqual(looksAtReports.prefix(2), [3, 6])
     }
@@ -677,5 +670,17 @@ final class FileWatcherTests: XCTestCase {
             guard ContinuousClock.now < deadline else { return XCTFail("Timed out", line: line) }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
+    }
+}
+
+private extension NSCondition {
+    /// Changes something that others wait for.
+    func change<Result>(_ change: () -> Result) -> Result {
+        lock()
+        defer {
+            broadcast()
+            unlock()
+        }
+        return change()
     }
 }
