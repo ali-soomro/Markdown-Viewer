@@ -26,6 +26,10 @@ final class ReloadRuleTests: XCTestCase {
         XCTAssertEqual(reloads("aabb-----bbb", failing: 3...3), " ! !     !  ")
     }
 
+    func testAnEmptyFileIsNoneOfTheThreeChanges() {
+        XCTAssertEqual(reloads("aab.cd"), " !   !")
+    }
+
     func testAnEmptyFileCountsAfterTwoSeconds() {
         XCTAssertEqual(reloads("aa........."), " !        !")
         XCTAssertEqual(reloads("aa..,.,,..."), " !        !", "Touching it does not start the two seconds again")

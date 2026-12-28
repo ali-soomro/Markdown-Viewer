@@ -39,7 +39,7 @@ final class Watch {
     private var onChange: ((String) -> Void)?
     /// Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
     private let queue = DispatchQueue(label: "FileWatcher")
-    let timer: DispatchSourceTimer
+    private let timer: DispatchSourceTimer
     // Only used on `queue`.
     private var rule = ReloadRule()
     private var isReporting = false
@@ -153,7 +153,7 @@ struct ReloadRule {
         guard let version else { return false }
         if version == reloaded { return version.canMissEdits && checks >= 10 }
         if version.isEmpty { return emptyChecks > 8 }
-        checksWithNews += 1
+        checksWithNews += 1 // Only text counts: what follows an empty file is often still being written.
         return isSettled || checksWithNews > 2
     }
 

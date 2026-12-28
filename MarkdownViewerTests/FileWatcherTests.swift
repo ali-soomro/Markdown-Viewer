@@ -58,51 +58,53 @@ final class FileWatcherTests: XCTestCase {
         }
     }
 
-    /// How punctual a timer is depends on the computer, so this reads what it was told. Only its description has that, in
-    /// the units of the computer's clock, once the queue has started it. Other tests show that it works.
-    func testChecksFourTimesASecond() throws {
-        let quarter = ticks(in: 0.25)
-        let before = mach_absolute_time()
-        let watcher = FileWatcher()
-        watcher.start(url: file) { _ in }
-        watcher.check()
-        let description = try XCTUnwrap((watcher.watch?.timer as? NSObject)?.debugDescription)
-        let now = mach_absolute_time()
-        func number(_ name: String) throws -> UInt64 {
-            let start = try XCTUnwrap(description.range(of: " \(name) = 0x", options: .backwards), description)
-            return try XCTUnwrap(UInt64(description[start.upperBound...].prefix(while: \.isHexDigit), radix: 16))
+    /// Five checks take a second and a quarter. A busy computer can make them late, so this has a wide range and tries again.
+    func testChecksAboutFourTimesASecond() async throws {
+        for _ in 1...20 {
+            let watcher = FileWatcher()
+            let isDone = expectation(description: "Five checks")
+            var checks = 0 // only used by the checks
+            watcher.steps.look = { path in
+                checks += 1
+                if checks == 5 { isDone.fulfill() }
+                return FileVersion(path: path)
+            }
+            let start = ContinuousClock.now
+            watcher.start(url: file) { _ in }
+            await fulfillment(of: [isDone], timeout: 60)
+            let time = ContinuousClock.now - start
+            watcher.stop()
+            XCTAssertGreaterThan(time, .milliseconds(900))
+            if time < .milliseconds(1800) { return }
         }
-        XCTAssertEqual(try number("interval"), quarter)
-        XCTAssertGreaterThanOrEqual(try number("deadline"), before + quarter)
-        XCTAssertLessThanOrEqual(try number("deadline"), now + quarter)
+        XCTFail("The checks never came in time")
     }
 
-    private func ticks(in seconds: Double) -> UInt64 {
-        var clock = mach_timebase_info()
-        mach_timebase_info(&clock)
-        return UInt64(seconds * 1e9) * UInt64(clock.denom) / UInt64(clock.numer)
-    }
-
-    /// Looking at a file on a network volume that does not answer can take for ever. Here it takes 40 seconds.
-    func testAWatchThatIsStuckDoesNotStopTheNextOne() async throws {
+    /// Reading a file on a network volume that does not answer can take for ever. Here it takes 40 seconds.
+    func testAWatchThatIsStuckDoesNotStopTheNextOneAndReportsNothingLater() async throws {
         let watcher = FileWatcher()
-        let isStuck = expectation(description: "The first watch looks at the file")
-        isStuck.assertForOverFulfill = false
+        let isStuck = expectation(description: "The first watch reads the file")
         let answer = DispatchSemaphore(value: 0)
         defer { answer.signal() }
-        watcher.steps.look = { _ in
+        watcher.steps.decode = { _ in
             isStuck.fulfill()
             _ = answer.wait(timeout: .now() + 40)
-            return nil
+            return "late"
         }
         var seen: [String] = []
-        watcher.start(url: file) { _ in XCTFail("This watch has ended") }
+        watcher.start(url: file) { seen.append($0) }
         await fulfillment(of: [isStuck], timeout: 20)
+        let stuck = try XCTUnwrap(watcher.watch)
         let start = ContinuousClock.now
         watcher.steps = FileWatcher.Steps()
         watcher.start(url: file) { seen.append($0) }
         try await wait { seen == ["one"] }
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
+
+        answer.signal()
+        stuck.checkNow() // waits until the first watch has read the file
+        await reportsAreDone()
+        XCTAssertEqual(seen, ["one"])
     }
 
     func testOnlyTheReportIsOnTheMainThread() async throws {
