@@ -46,6 +46,14 @@
     return true;
   });
 
+  // On GitHub, "<" always ends an address that is not in angle brackets. Here at least "<!--" does.
+  const addressAtStart = md.linkify.matchAtStart.bind(md.linkify);
+  md.linkify.matchAtStart = text => {
+    const address = addressAtStart(text);
+    const end = address ? address.raw.indexOf('<!--') : -1;
+    return end < 0 ? address : addressAtStart(text.slice(0, end));
+  };
+
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }

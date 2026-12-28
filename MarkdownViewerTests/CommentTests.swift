@@ -34,10 +34,22 @@ final class CommentTests: XCTestCase {
     }
 
     func testTextAroundACommentDoesNotBecomeAWebAddress() async throws {
-        let page = PageHost(markdown: "https<!-- a -->://example.com")
-        try await page.wait(until: "document.querySelector('#content p')")
-        let html = try await page.evaluate("document.querySelector('#content p').innerHTML") as? String
+        let html = try await paragraph("https<!-- a -->://example.com")
         XCTAssertEqual(html, "https://example.com")
+    }
+
+    /// In brackets, "<" could be part of an address. A comment must win in every place where Markdown looks for addresses.
+    func testAWebAddressEndsBeforeAComment() async throws {
+        let link = #"<a href="http://a.com/">http://a.com/</a>("#
+        for (markdown, expected) in [("http://a.com/(<!--b) c --> d", "\(link) d"),
+                                     ("http://a.com/(<!--b)", "\(link)&lt;!--b)"),
+                                     ("http://a.com/(<b)", #"<a href="http://a.com/(%3Cb)">http://a.com/(&lt;b)</a>"#),
+                                     ("www.a.com/(<!--b-->)", #"<a href="http://www.a.com/">www.a.com/</a>()"#),
+                                     ("![http://a.com/(<!--b)](c.png) --> d", "![\(link) d"),
+                                     (#"http[http://a.com/(<!--b) c](d "e -->") f"#, #"http[\#(link)") f"#)] {
+            let html = try await paragraph(markdown)
+            XCTAssertEqual(html, expected, markdown)
+        }
     }
 
     /// Counts the searches, because a slow computer must not fail the test.
@@ -54,6 +66,12 @@ final class CommentTests: XCTestCase {
               searches; }
             """) as? Int
         XCTAssertEqual(searches, 1)
+    }
+
+    private func paragraph(_ markdown: String) async throws -> String? {
+        let page = PageHost(markdown: markdown)
+        try await page.wait(until: "document.querySelector('#content p')")
+        return try await page.evaluate("document.querySelector('#content p').innerHTML") as? String
     }
 
     /// The kind and text of each block.
