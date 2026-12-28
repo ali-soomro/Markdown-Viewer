@@ -19,7 +19,7 @@ struct WebView: NSViewRepresentable, Equatable {
         config.userContentController = userContent
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
@@ -77,6 +77,7 @@ struct WebView: NSViewRepresentable, Equatable {
         weak var webView: WKWebView?
         var bridgeReady = false
         var pendingMarkdown: String?
+        var workspace = NSWorkspace.shared
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             bridgeReady = true
@@ -100,11 +101,30 @@ struct WebView: NSViewRepresentable, Equatable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                NSWorkspace.shared.open(url)
+                follow(url)
                 decisionHandler(.cancel)
                 return
             }
             decisionHandler(.allow)
         }
+
+        private func follow(_ link: URL) {
+            switch LinkAction(for: link) {
+            case .openOutside(let url):
+                workspace.open(url)
+            case .openHere(let file):
+                workspace.open([file], withApplicationAt: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration())
+            case .showInFinder(let file):
+                workspace.activateFileViewerSelecting([file])
+            case .refuse:
+                break
+            }
+        }
     }
+}
+
+private final class PageView: WKWebView {
+    /// Typing in a field on the page would otherwise add undo steps to the document, which mark it as edited, and
+    /// closing it would then try to save it.
+    override var undoManager: UndoManager? { nil }
 }
