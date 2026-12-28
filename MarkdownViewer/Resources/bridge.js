@@ -40,7 +40,7 @@
   // A file can also start with a rule, so the first line that is not empty or a YAML comment must look like "key: value".
   function showFrontMatter(state, startLine) {
     if (startLine > 0) return false;
-    const found = /^---\n([^]*?)\n(?:---|\.\.\.)(?:\n|$)/.exec(state.src);
+    const found = /^---\n([^]*?)\n---(?:\n|$)/.exec(state.src);
     if (!found) return false;
     const lines = found[1].split('\n');
     const isBlank = line => /^[ \t]*$/.test(line);

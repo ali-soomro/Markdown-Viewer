@@ -4,16 +4,16 @@ import XCTest
 @MainActor
 final class FrontMatterTests: XCTestCase {
     func testFrontMatterIsShownAsCode() async throws {
-        for (body, end) in [("title: Hello", "---"),
-                            ("title: Hello", "..."),
-                            ("title:\n- a\n\n# comment\ntext: b", "---"),
-                            ("title: Hello\n--- \nauthor: Ada", "---"),
-                            ("# Two comments\n# as in: Jekyll's template\n \t\n\nlayout: home", "---"),
-                            ("# comment\(String(repeating: "\n", count: 100_000))title: Hello", "---"),
-                            ("title: \(String(repeating: "😀", count: 100_000))", "---"),
-                            ("date created: 2024-01-01", "---"),
-                            ("作者\u{2028}a: me", "---")] {
-            let shown = try await renderBlocks("---\n\(body)\n\(end)\n# Title\n\n---\n")
+        for body in ["title: Hello",
+                     "title:\tHello",
+                     "title:\n- a\n\n# comment\ntext: b",
+                     "title: Hello\n--- \nauthor: Ada",
+                     "# Two comments\n# as in: Jekyll's template\n \t\n\nlayout: home",
+                     "# comment\(String(repeating: "\n", count: 100_000))title: Hello",
+                     "title: \(String(repeating: "😀", count: 100_000))",
+                     "date created: 2024-01-01",
+                     "作者\u{2028}a: me"] {
+            let shown = try await renderBlocks("---\n\(body)\n---\n# Title\n\n---\n")
             XCTAssertEqual(shown, "PRE: \(body)\n|H1: Title|HR: ")
         }
         let onlyFrontMatter = try await renderBlocks("---\r\ntitle: Hello\r\n---")
@@ -22,6 +22,8 @@ final class FrontMatterTests: XCTestCase {
 
     func testOtherTextAfterARuleIsNotFrontMatter() async throws {
         for text in ["---\n\nNote: text\n---",
+                     "---\n \t\nNote: text\n---",
+                     "---\nNote: text\n...",
                      "---\nNote: text\n\n---\n\nText\n---",
                      "---\nNote: text\n \n---",
                      "--- \nNote: text\n---",
