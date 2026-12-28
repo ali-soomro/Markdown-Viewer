@@ -6,7 +6,8 @@ final class FrontMatterTests: XCTestCase {
     func testFrontMatterIsShownAsCode() async throws {
         for (body, end) in [("title: Hello", "---"),
                             ("title: Hello", "..."),
-                            ("title:\n- a\n\n# comment\ntext: b", "--- "),
+                            ("title:\n- a\n\n# comment\ntext: b", "---"),
+                            ("title: Hello\n--- \nauthor: Ada", "---"),
                             ("# Two comments\n# as in: Jekyll's template\n \t\n\nlayout: home", "---"),
                             ("date created: 2024-01-01", "---"),
                             ("作者\u{2028}a: me", "---")] {
@@ -23,6 +24,7 @@ final class FrontMatterTests: XCTestCase {
         for text in ["---\n\nNote: text\n---",
                      "---\nNote: text\n\n---\n\nText\n---",
                      "---\nNote: text\n \n---",
+                     "--- \nNote: text\n---",
                      "---\nText\nNote: text\n---",
                      "---\n# Title: text\nText\n---",
                      "---\n# Comment\n  title: Hello\n---",
@@ -33,7 +35,10 @@ final class FrontMatterTests: XCTestCase {
                      "Text\n\n---\ntitle: Hello\n---",
                      "> ---\n> title: Hello\n> ---"] {
             let html = try await render(text)
-            XCTAssertTrue(html?.contains("<hr>") == true && html?.contains("<pre>") == false, html ?? "nil")
+            // Nothing is front matter after a blank line, so this is what Markdown makes of the text.
+            let usual = try await render("\n" + text)
+            XCTAssertEqual(html, usual)
+            XCTAssertTrue(html?.contains("<hr>") == true && html?.contains("<pre") == false, html ?? "nil")
         }
     }
 
