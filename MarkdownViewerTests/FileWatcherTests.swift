@@ -355,25 +355,46 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(shownEmpty, [[], [""]])
     }
 
-    /// One program keeps writing, and the file also changes right before each look at it, so no two looks find the same. A
-    /// watcher that waits for a pause, or for the same version twice, would report nothing here.
+    /// A program writes every ten milliseconds, so each check finds another version. It only waits while the version of every
+    /// third check is opened. A watcher that waits for a pause, or for the same version twice, would report nothing here.
     func testAFileThatIsWrittenWithoutAPauseIsShownMeanwhile() async throws {
-        let watcher = FileWatcher(), handle = try FileHandle(forWritingTo: file), lock = NSLock()
-        var isOver = false
-        defer { lock.withLock { isOver = true } }
+        let watcher = FileWatcher(), handle = try FileHandle(forWritingTo: file), condition = NSCondition()
+        var writes = 0, writesAtLastLook = 0, looks = 0, isBeingOpened = false, isOver = false
+        func locked<Result>(_ change: () -> Result) -> Result {
+            condition.lock()
+            defer {
+                condition.broadcast()
+                condition.unlock()
+            }
+            return change()
+        }
+        defer { locked { isOver = true } }
         watcher.steps.look = { path in
-            lock.withLock {
-                handle.write(Data("x".utf8))
+            locked {
+                while writes == writesAtLastLook && !isOver { condition.wait() }
+                writesAtLastLook = writes
+                looks += 1
+                isBeingOpened = looks % 3 == 0
                 return FileVersion(path: path)
             }
         }
-        DispatchQueue(label: "Writer", qos: .userInteractive).async {
-            while lock.withLock({ handle.write(Data("x".utf8)); return !isOver }) { usleep(10_000) }
+        watcher.steps.open = { path in
+            let opened = OpenFile(path: path)
+            locked { isBeingOpened = false }
+            return opened
         }
-        var seen: [String] = []
-        watcher.start(url: file) { seen.append($0) }
-        try await wait { seen.count >= 2 }
-        XCTAssertGreaterThanOrEqual(seen.count, 2)
+        DispatchQueue(label: "Writer", qos: .userInteractive).async {
+            while locked({
+                while isBeingOpened && !isOver { condition.wait() }
+                handle.write(Data("x".utf8))
+                writes += 1
+                return !isOver
+            }) { usleep(10_000) }
+        }
+        var looksAtReports: [Int] = []
+        watcher.start(url: file) { _ in looksAtReports.append(locked { looks }) }
+        try await wait { looksAtReports.count >= 2 }
+        XCTAssertEqual(looksAtReports.prefix(2), [3, 6])
     }
 
     func testAFileThatKeepsChangingIsShownAtEveryThirdCheck() async throws {
