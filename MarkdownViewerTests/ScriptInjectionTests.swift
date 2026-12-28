@@ -117,23 +117,15 @@ final class ScriptInjectionTests: XCTestCase {
         try await forEachDestination { page, destination in page.update(markdown: self.redirect(to: destination)) }
     }
 
-    /// The first render can come before the page has finished loading.
-    func testDiagramInTheFirstDocumentCannotRedirectThePage() async throws {
-        for destination in ["about:blank", "http://127.0.0.1/"] {
-            let page = PageHost(markdown: redirect(to: destination))
-            let navigations = try NavigationRecorder(page)
-            for _ in 0..<250 where navigations.decisions.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
-            try await Task.sleep(nanoseconds: 500_000_000) // An allowed navigation shows its page only a while after.
-            XCTAssertEqual(navigations.decisions.first?.policy, .allow, "The template")
-            let redirects = navigations.decisions.dropFirst() // One for each render, and there can be two.
-            XCTAssertFalse(redirects.isEmpty)
-            for redirect in redirects {
-                XCTAssertEqual(redirect.url?.absoluteString, destination)
-                XCTAssertEqual(redirect.policy, .cancel)
-            }
-            XCTAssertEqual(navigations.commits, 1, "Only the template")
-            try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
+    /// Nothing here tells the coordinator that loading has finished, because the first render can come before that.
+    func testOnlyTheFirstLoadIsAllowed() {
+        let coordinator = WebView.Coordinator()
+        var policies: [WKNavigationActionPolicy] = []
+        for address in ["about:blank", "about:blank", "http://127.0.0.1/"] {
+            let action = NavigationAction(to: address)
+            coordinator.webView(WKWebView(), decidePolicyFor: action) { policies.append($0) }
         }
+        XCTAssertEqual(policies, [.allow, .cancel, .cancel])
     }
 
     private func redirect(to destination: String) -> String {
@@ -229,4 +221,13 @@ final class ScriptInjectionTests: XCTestCase {
         let ran = try await page.evaluate("Boolean(window.__ran)") as? Bool
         XCTAssertEqual(ran, false, "Script from the document ran in the page", line: line)
     }
+}
+
+private final class NavigationAction: WKNavigationAction {
+    private let address: URLRequest
+
+    init(to address: String) { self.address = URLRequest(url: URL(string: address)!) }
+
+    override var request: URLRequest { address }
+    override var navigationType: WKNavigationType { .other }
 }

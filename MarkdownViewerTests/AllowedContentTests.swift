@@ -1,4 +1,3 @@
-import CoreText
 import XCTest
 
 /// Images, and the styles that diagrams bring along, still work. ScriptInjectionTests checks where they may come from.
@@ -22,28 +21,34 @@ final class AllowedContentTests: XCTestCase {
     }
 
     func testFontInADiagramAppliesToItsLabels() async throws {
-        // Any font that has the letters will do.
-        let files = CTFontManagerCopyAvailableFontURLs() as? [URL] ?? []
-        let font = try XCTUnwrap(files.lazy.filter { $0.pathExtension == "ttf" }.compactMap { try? Data(contentsOf: $0) }.first { data in
-            guard let font = CTFontManagerCreateFontDescriptorFromData(data as CFData) else { return false }
-            let letters = Array("OneTwo".utf16)
-            var glyphs = [CGGlyph](repeating: 0, count: letters.count)
-            return CTFontGetGlyphsForCharacters(CTFontCreateWithFontDescriptor(font, 12, nil), letters, &glyphs, letters.count)
-        })
         let page = PageHost(markdown: """
         ```mermaid
         ---
         config:
-          themeCSS: '@font-face { font-family: Custom; src: url("data:font/ttf;base64,\(font.base64EncodedString())") } .node * { font-family: Custom !important }'
+          themeCSS: '@font-face { font-family: Boxes; src: url("data:font/ttf;base64,\(boxesFont)") } .node * { font: 16px Boxes !important }'
         ---
         graph TD
             A[One] --> B[Two]
         ```
         """)
-        try await page.wait(until: "Array.from(document.fonts).some(f => f.family === 'Custom' && f.status === 'loaded')")
-        let used = try await page.evaluate("getComputedStyle(document.querySelector('#content .nodeLabel p')).fontFamily") as? String
-        XCTAssertEqual(used, "Custom")
+        // Each letter is twice as wide as high in this font, and in no other.
+        try await page.wait(until: """
+        (label => { const text = document.createRange(); if (label) text.selectNodeContents(label);
+          return label && Math.round(text.getBoundingClientRect().width) === 96; })(document.querySelector('#content .nodeLabel p'))
+        """)
     }
+
+    /// Made for this test: a TrueType font in which every letter is the same wide box.
+    private let boxesFont =
+        "AAEAAAAKAIAAAwAgT1MvMldEWysAAACsAAAAYGNtYXAAbQE+AAABDAAAAKBnbHlmBCILLAAAAawAAAAkaGVhZGYeRAUAAAHQAAAANmhoZWEKKg" +
+        "cLAAACCAAAACRobXR4D6AAAAAAAiwAAAAIbG9jYQASAAAAAAI0AAAABm1heHAABAAFAAACPAAAACBuYW1lBPcUyQAAAlwAAABicG9zdAADAAAA" +
+        "AALAAAAAIAADB9ABkAAFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAABOT05FAEAAQQB6AyD/OAAAAy" +
+        "AAyAAAAAEAAAAAAfQDIAAAACAAAQAAAAEAAwABAAAADAAEAJQAAAAEAAQAAQAAAHr//wAAAEH//wAAAAEABAAAAAEAAQABAAEAAQABAAEAAQAB" +
+        "AAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQ" +
+        "ABAAEAAQABAAEAAQABAAEAAQAAAAAHCAMgAAMAAAEBAQEAAAcIAAD4+AAAAAADIAAAAAAAAQAAAAEAAOQBCSNfDzz1AAMD6AAAAAAAAAAAAAAA" +
+        "AAAAAAAAAAAABwgDIAAAAAgAAgAAAAAAAAABAAADIP84AAAH0AAAAAAHCAABAAAAAAAAAAAAAAAAAAAAAgfQAAAH0AAAAAAAAAASAAAAAQAAAA" +
+        "IABAABAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAQANgADAAEECQABAAoAAAADAAEECQACAA4ACgADAAEECQAEAAoAGAADAAEECQAGAAoAIgBC" +
+        "AG8AeABlAHMAUgBlAGcAdQBsAGEAcgBCAG8AeABlAHMAQgBvAHgAZQBzAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
 
     private func image() throws -> Data {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 7, pixelsHigh: 5, bitsPerSample: 8,
