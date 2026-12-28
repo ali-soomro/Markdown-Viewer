@@ -9,15 +9,16 @@ final class FrontMatterTests: XCTestCase {
                             ("title:\n- a\n\n# comment\ntext: b", "---"),
                             ("title: Hello\n--- \nauthor: Ada", "---"),
                             ("# Two comments\n# as in: Jekyll's template\n \t\n\nlayout: home", "---"),
+                            ("# comment\(String(repeating: "\n", count: 100_000))title: Hello", "---"),
                             ("date created: 2024-01-01", "---"),
                             ("作者\u{2028}a: me", "---")] {
             for start in ["---", "\u{FEFF}---"] {
                 let shown = try await renderBlocks("\(start)\n\(body)\n\(end)\n# Title\n\n---\n")
-                XCTAssertEqual(shown, "PRE hljs language-yaml: \(body)\n|H1: Title|HR: ")
+                XCTAssertEqual(shown, "PRE: \(body)\n|H1: Title|HR: ")
             }
         }
         let onlyFrontMatter = try await renderBlocks("---\r\ntitle: Hello\r\n---")
-        XCTAssertEqual(onlyFrontMatter, "PRE hljs language-yaml: title: Hello\n")
+        XCTAssertEqual(onlyFrontMatter, "PRE: title: Hello\n")
     }
 
     func testOtherTextAfterARuleIsNotFrontMatter() async throws {
@@ -49,12 +50,12 @@ final class FrontMatterTests: XCTestCase {
         try await render(markdown, reading: #"content.innerHTML.trim().replace(/(<pre[^]*?<\/pre>)|\n+/g, (_, code) => code || '\n')"#)
     }
 
-    /// The tag, code classes and exact text of each block.
+    /// The tag and exact text of each block.
     private func renderBlocks(_ markdown: String) async throws -> String? {
         try await render(markdown, reading: """
             Array.from(content.children, block => {
               const code = block.querySelector('code');
-              return block.tagName + (code ? ' ' + code.className : '') + ': ' + block.textContent;
+              return block.tagName + (code?.querySelector('span') ? ' with colors' : '') + ': ' + block.textContent;
             }).join('|')
             """)
     }
