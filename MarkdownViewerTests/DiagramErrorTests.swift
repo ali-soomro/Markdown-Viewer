@@ -30,6 +30,9 @@ final class DiagramErrorTests: XCTestCase {
         // The page may still render "start" again, so this keeps hold of the quote that the diagram is in.
         try await page.evaluate("""
             performance.now = () => 1234; // The ids of the diagrams contain the time.
+            window.__ids = [];
+            const draw = window.mermaid.render;
+            window.mermaid.render = (id, ...rest) => { window.__ids.push(id); return draw.call(window.mermaid, id, ...rest); };
             window.render('```mermaid\\ngraph TD; A[Open\\n```');
             window.render('> ```mermaid\\n> graph TD; A[Open]\\n> ```');
             window.__quote = document.querySelector('#content blockquote');
@@ -38,6 +41,9 @@ final class DiagramErrorTests: XCTestCase {
         try await page.wait(until: "window.__quote.querySelector('.mermaid')", timeout: 60)
         let texts = try await page.evaluate("Array.from(window.__quote.querySelectorAll('.mermaid svg .node'), e => e.textContent.trim())") as? [String]
         XCTAssertEqual(texts, ["Open"])
+        let ids = try await page.evaluate("window.__ids") as? [String] ?? []
+        XCTAssertGreaterThanOrEqual(ids.count, 2)
+        XCTAssertEqual(Set(ids).count, ids.count, "Two diagrams had the same id: \(ids)")
         let outside = try await page.evaluate("document.querySelectorAll('body > :not(#content)').length") as? Int
         XCTAssertEqual(outside, 0)
     }
