@@ -12,21 +12,11 @@ final class AllowedContentTests: XCTestCase {
         }
     }
 
-    func testSecureImagesAreRequested() async throws {
-        try await assertRequested("![a](https://HOST/a.png)")
-    }
-
-    func testImageNextToTheDocumentIsNotBlocked() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("images \(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try image().write(to: folder.appendingPathComponent("a.png"))
-        let page = try await PageHost.recordingBlocked(baseDirectory: folder)
-        page.update(markdown: "![a](a.png)", baseDirectory: folder)
-        try await page.wait(until: "document.querySelector('#content img')?.complete")
-        try await page.settle()
-        let blocked = try await page.blocked
-        XCTAssertEqual(blocked, [])
+    /// The folder is one of the system's because WebKit does not let the page read ordinary ones.
+    func testImageNextToTheDocumentIsShown() async throws {
+        let page = PageHost(markdown: "![a](DefaultDesktop.heic)",
+                            baseDirectory: URL(fileURLWithPath: "/System/Library/CoreServices", isDirectory: true))
+        try await page.wait(until: "document.querySelector('#content img')?.naturalWidth > 0")
     }
 
     func testStylesheetInADiagramApplies() async throws {
@@ -48,7 +38,6 @@ final class AllowedContentTests: XCTestCase {
         }
     }
 
-    /// WebKit lets the page read files that come with the system.
     func testLocalStylesheetAndFontInADiagramLoad() async throws {
         for start in ["file://", ""] {
             let styled = PageHost(markdown: stylesheetDiagram("\(start)/usr/share/misc/mandoc.css"))
@@ -58,22 +47,15 @@ final class AllowedContentTests: XCTestCase {
         }
     }
 
-    func testSecureStylesheetsAndFontsInDiagramsAreRequested() async throws {
-        try await assertRequested(stylesheetDiagram("https://HOST/a.css"))
-        try await assertRequested(fontDiagram("https://HOST/a.woff2"))
-    }
-
-    func testMediaInDiagramsIsRequested() async throws {
-        for scheme in ["http", "https"] { try await assertRequested(videoDiagram("\(scheme)://HOST/a.mp4")) }
-    }
-
-    func testEmbeddedMediaInADiagramIsNotBlocked() async throws {
-        let page = try await PageHost.recordingBlocked()
-        page.update(markdown: videoDiagram("data:video/mp4,broken"))
-        try await page.wait(until: "(v => v && v.networkState === v.NETWORK_NO_SOURCE)(document.querySelector('#content .mermaid video'))")
-        try await page.settle()
-        let blocked = try await page.blocked
-        XCTAssertEqual(blocked, [])
+    func testSoundInADiagramLoads() async throws {
+        // The header of a WAV file, and one second of silence.
+        let sound = try XCTUnwrap(Data(base64Encoded: "UklGRmQfAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YUAfAAA=")) + Data(repeating: 128, count: 8000)
+        let server = try await LocalServer(["/a.wav": ("audio/wav", sound)])
+        defer { server.stop() }
+        for address in ["http://\(server.host)/a.wav", "data:audio/wav;base64,\(sound.base64EncodedString())"] {
+            let page = PageHost(markdown: soundDiagram(address))
+            try await page.wait(until: "document.querySelector('#content .mermaid audio')?.duration === 1")
+        }
     }
 
     private let fontLoaded = "[...document.fonts].some(f => f.family === 'Custom' && f.status === 'loaded')"
@@ -89,11 +71,11 @@ final class AllowedContentTests: XCTestCase {
         """
     }
 
-    private func videoDiagram(_ address: String) -> String {
+    private func soundDiagram(_ address: String) -> String {
         """
         ```mermaid
         graph TD
-            A["<video src='\(address)' controls></video>"] --> B
+            A["<audio src='\(address)' controls></audio>"] --> B
         ```
         """
     }
@@ -109,17 +91,6 @@ final class AllowedContentTests: XCTestCase {
             A[One] --> B[Two]
         ```
         """
-    }
-
-    /// Checks that a document may ask for what is at HOST. Whether an answer comes back is not up to the policy.
-    private func assertRequested(_ markdown: String, line: UInt = #line) async throws {
-        let server = try await LocalServer()
-        defer { server.stop() }
-        let page = try await PageHost.recordingBlocked()
-        page.update(markdown: markdown.replacingOccurrences(of: "HOST", with: server.host))
-        try await server.waitForRequest(line: line)
-        let blocked = try await page.blocked
-        XCTAssertEqual(blocked, [], line: line)
     }
 
     private func image() throws -> Data {

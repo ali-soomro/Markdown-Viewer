@@ -3,8 +3,8 @@ import XCTest
 
 extension PageHost {
     /// Opens a page that records what its content security policy blocks, such as "img-src http://example.com/a.png".
-    static func recordingBlocked(markdown: String = "start", baseDirectory: URL? = nil) async throws -> PageHost {
-        let page = PageHost(markdown: markdown, baseDirectory: baseDirectory)
+    static func recordingBlocked() async throws -> PageHost {
+        let page = PageHost(markdown: "start")
         try await page.wait(until: "document.querySelector('#content p')")
         try await page.settle()
         try await page.evaluate("""
@@ -12,10 +12,6 @@ extension PageHost {
         document.addEventListener('securitypolicyviolation', e => window.__blocked.push(e.effectiveDirective + ' ' + e.blockedURI)); 0
         """)
         return page
-    }
-
-    var blocked: [String] {
-        get async throws { try await evaluate("window.__blocked") as? [String] ?? [] }
     }
 }
 

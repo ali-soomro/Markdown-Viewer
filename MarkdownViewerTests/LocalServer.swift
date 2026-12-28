@@ -1,5 +1,5 @@
+import Foundation
 import Network
-import XCTest
 
 /// A web server on 127.0.0.1 for one test, so that tests need no internet.
 final class LocalServer: @unchecked Sendable {
@@ -37,11 +37,6 @@ final class LocalServer: @unchecked Sendable {
 
     /// The paths asked for so far. The server cannot answer https, so it lists such a request as "https".
     var requests: [String] { queue.sync { received } }
-
-    func waitForRequest(_ message: String = "", file: StaticString = #filePath, line: UInt = #line) async throws {
-        for _ in 0..<250 where requests.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertFalse(requests.isEmpty, "Nothing was requested. \(message)", file: file, line: line)
-    }
 
     private func answer(_ connection: NWConnection) {
         connection.start(queue: queue)
