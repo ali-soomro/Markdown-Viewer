@@ -92,12 +92,12 @@
   });
 
   // The app reads local images for the page, see LocalImages.swift. It gets the address as it is in the document, because
-  // styles in a diagram can read what is in the page, and should not learn where the document is.
+  // styles in a diagram can read what is in the page, and should not learn where the document is. The part after "#" can choose a part of an SVG.
   const imageElement = md.renderer.rules.image;
   md.renderer.rules.image = function (tokens, index) {
     const link = document.createElement('a');
     const address = link.href = tokens[index].attrGet('src');
-    if (link.protocol === 'file:') tokens[index].attrSet('src', 'local-image:///?' + encodeURIComponent(address));
+    if (link.protocol === 'file:') tokens[index].attrSet('src', 'local-image:///?' + encodeURIComponent(address) + link.hash);
     return imageElement.apply(this, arguments);
   };
 

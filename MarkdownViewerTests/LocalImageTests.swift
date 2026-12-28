@@ -26,6 +26,7 @@ final class LocalImageTests: XCTestCase {
             ("query.png?raw=true#x", "docs/query.png"), ("UPPER.PNG", "docs/UPPER.PNG"),
             ("a%2Fb.png", "docs/a%2Fb.png"), ("a%00.png", "docs/a%00.png"), ("50%.png", "docs/50%.png"), ("a&b=c+d.png", "docs/a&b=c+d.png"),
             ("slash.png/", "docs/slash.png"), ("linked/../parent.png", "docs/parent.png"),
+            ("linked/%2E%2e/escaped.png", "docs/escaped.png"), ("missing/.%2E/dots.png", "docs/dots.png"), ("ending%2epng", "docs/ending.png"),
         ]
         for (index, file) in files.enumerated() { try write(png(width: index + 1), to: file.1) }
         try write(png(width: 93), to: "docs/a/b.png") // not the one meant by a%2Fb.png
@@ -62,8 +63,11 @@ final class LocalImageTests: XCTestCase {
     func testThePageDoesNotSayWhereTheDocumentIs() async throws {
         let page = PageHost(markdown: "![](a.png) ![](../b.png) ![]() ![](#c)", baseDirectory: folder)
         try await page.wait(until: "document.querySelectorAll('#content img').length === 4", timeout: 60)
+        let addresses = try await page.evaluate("Array.from(document.querySelectorAll('#content img'), image => image.getAttribute('src'))") as? [String]
+        XCTAssertEqual(addresses, ["a.png", "..%2Fb.png", "", "%23c#c"].map { "local-image:///?" + $0 })
         let html = try await page.evaluate("document.body.innerHTML") as? String
-        XCTAssertEqual(html?.contains(folder.lastPathComponent.replacingOccurrences(of: " ", with: "%20")), false, html ?? "nil")
+        let id = try XCTUnwrap(folder.lastPathComponent.split(separator: " ").last)
+        XCTAssertEqual(html?.contains(id), false, html ?? "nil")
     }
 
     func testOnlyRegularFilesWithTheNameOfAnImageOrPDFAreOpened() throws {
@@ -160,12 +164,17 @@ final class LocalImageTests: XCTestCase {
         try write(png(width: 7), to: "a.png")
         try write(png(width: 7), to: "slow.png")
         let images = LocalImages(folder: folder), openFile = images.openFile, webView = WKWebView(), slow = Answers(), other = Answers()
-        let answering = DispatchSemaphore(value: 0)
+        let answering = DispatchSemaphore(value: 0), isWaiting = expectation(description: "The slow file is being opened")
+        defer { answering.signal() }
         images.openFile = {
-            if $0.hasSuffix("slow.png") { _ = answering.wait(timeout: .now() + 60) }
+            if $0.hasSuffix("slow.png") {
+                isWaiting.fulfill()
+                _ = answering.wait(timeout: .now() + 60)
+            }
             return openFile($0)
         }
         images.webView(webView, start: RecordingTask(try address(of: "slow.png"), slow))
+        await fulfillment(of: [isWaiting], timeout: 20)
         images.webView(webView, start: RecordingTask(try address(of: "a.png"), other))
         for _ in 0..<1000 where other.events.last != "end" { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertEqual(other.events.last, "end")
@@ -202,6 +211,7 @@ final class LocalImageTests: XCTestCase {
         }
         for _ in 0..<3000 where pending != nil { try await Task.sleep(nanoseconds: 20_000_000) }
         answers.onEvent = {}
+        (images.openFile, images.readPart) = (openFile, readPart) // They hold on to the handler.
         XCTAssertNil(pending, "The request is still being answered")
         XCTAssertTrue(images.running.isEmpty)
         return answers

@@ -51,7 +51,8 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
 
     /// Opens only regular files whose name is that of an image or a PDF, which WebKit shows as an image too.
     func open(_ address: URL) -> (file: FileHandle, type: UTType)? {
-        guard let text = address.query(percentEncoded: true)?.removingPercentEncoding,
+        // An escaped dot is the same as a dot for WebKit, also in "..".
+        guard let text = address.query(percentEncoded: true)?.removingPercentEncoding?.replacingOccurrences(of: "%2E", with: ".", options: .caseInsensitive),
               let link = URL(string: text, relativeTo: folder)?.absoluteURL, link.absoluteString.hasPrefix("file:///"), // not on a server
               let type = UTType(filenameExtension: link.pathExtension), type.conforms(to: .image) || type == .pdf else { return nil }
         // Opening alone can already disturb a device or a pipe, so look first. Then look again, as it may have been replaced.
