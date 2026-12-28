@@ -43,6 +43,12 @@ final class LocalImageTests: XCTestCase {
         try await waitForWidths(Array(1...files.count) + [90, 91, 92], on: page)
     }
 
+    func testAnAddressCanClimbAnyNumberOfFolders() async throws {
+        try write(png(width: 7), to: "a.png")
+        let deep = try makeFolder(String(repeating: "d/", count: 120))
+        try await waitForWidths([7], on: PageHost(markdown: "![](\(String(repeating: "../", count: 120))a.png)", baseDirectory: deep))
+    }
+
     /// The file is red, but the part of it that the address asks for is blue.
     func testAnAddressCanChooseAPartOfAnSVG() async throws {
         try write(Data("""

@@ -94,8 +94,9 @@
   // The app reads local images for the page, see LocalImages.swift. It gets addresses that start at the document's folder,
   // because styles in a diagram can read what is in the page, and should not learn where that is. So WebKit works them out
   // for made-up folders with a name that no document can know, and this counts how many of them are left.
-  const madeUp = 'made-up' + Math.random() + '/', depth = 100;
+  const madeUp = 'made-up' + Math.random() + '/';
   function localImage(address) {
+    const depth = address.split(/[/\\]/).length; // It cannot climb higher.
     let url;
     try {
       url = new URL(address, 'file:///' + madeUp.repeat(depth));
