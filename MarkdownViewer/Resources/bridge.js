@@ -91,6 +91,34 @@
     });
   });
 
+  // The app reads local images for the page, see LocalImages.swift. It gets addresses that start at the document's folder,
+  // because styles in a diagram can read what is in the page, and should not learn where that is. So WebKit works them out
+  // for made-up folders with a name that is not in the address, and this counts how many of them are left.
+  function localImage(address) {
+    if (/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(address)) return address; // It can hold a whole picture.
+    const end = address.search(/[?#]|$/), file = address.slice(0, end);
+    // It cannot climb higher than it has parts, and no real path has as many parts as 1024.
+    let depth = 1;
+    for (let i = 0; i < file.length && depth < 1024; i++) if (file[i] === '/' || file[i] === '\\') depth++;
+    let madeUp, url;
+    do madeUp = 'made-up' + Math.random(); while (file.includes(madeUp));
+    madeUp += '/';
+    try {
+      url = new URL(file, 'file:///' + madeUp.repeat(depth));
+    } catch { return address; }
+    if (url.protocol !== 'file:') return address;
+    const parts = url.pathname.split(madeUp); // not the name of a server, which can be the made-up one in capitals
+    const path = parts.length > 1 ? './' + '../'.repeat(depth - parts.length + 1) + parts.at(-1) : url.href;
+    // With another "?v=2" WebKit loads the image again, and the part after "#" can choose a part of an SVG.
+    return 'local-image:///?' + encodeURIComponent(path) + address.slice(end);
+  }
+
+  const imageElement = md.renderer.rules.image;
+  md.renderer.rules.image = function (tokens, index) {
+    tokens[index].attrSet('src', localImage(tokens[index].attrGet('src')));
+    return imageElement.apply(this, arguments);
+  };
+
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }

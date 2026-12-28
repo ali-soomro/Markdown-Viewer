@@ -71,7 +71,7 @@ final class ScriptInjectionTests: XCTestCase {
         XCTAssertEqual(directives, [
             "default-src 'none'",
             "style-src 'unsafe-inline' http: https: file: data:",
-            "img-src http: https: file: data:",
+            "img-src http: https: file: data: local-image:",
             "font-src http: https: file: data:",
             "media-src http: https: data:",
             "base-uri 'none'",
