@@ -41,10 +41,11 @@ final class ReloadRuleTests: XCTestCase {
 
     func testAnotherFileWithTheSameSizeAndTimesIsNew() {
         var info = stat()
+        info.st_mode = S_IFREG
         info.st_size = 1
-        let version = FileVersion(info)
+        let version = FileVersion(file: info)
         info.st_ino = 1
-        XCTAssertNotEqual(FileVersion(info), version)
+        XCTAssertNotEqual(FileVersion(file: info), version)
     }
 
     /// The checks at the positions in `failing` lead to a reload that cannot read the file.
@@ -52,9 +53,10 @@ final class ReloadRuleTests: XCTestCase {
         var rule = ReloadRule()
         return String(checks.enumerated().map { position, check -> Character in
             var info = stat()
+            info.st_mode = S_IFREG
             info.st_size = ".,".contains(check) ? 0 : 1
             info.st_mtimespec = timespec(tv_sec: Int(check.asciiValue!), tv_nsec: wholeSeconds ? 0 : 1)
-            let version = check == "-" ? nil : FileVersion(info)
+            let version = check == "-" ? nil : FileVersion(file: info)
             guard rule.shouldReload(version) else { return " " }
             if failing?.contains(position) != true { rule.didReload(version) }
             return "!"

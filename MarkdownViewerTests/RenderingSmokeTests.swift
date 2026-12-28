@@ -19,14 +19,11 @@ final class RenderingSmokeTests: XCTestCase {
     }
 
     func testReloadToADifferentSpellingOfTheSameCharactersReplacesThePage() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).md")
-        defer { try? FileManager.default.removeItem(at: file) }
         let document = MarkdownDocument()
         document.text = "caf\u{E9}"
         let page = PageHost(ContentView(document: document, fileURL: nil))
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'caf\\u00e9'")
-        try Data("cafe\u{301}".utf8).write(to: file)
-        document.reload(from: file)
+        document.reload(from: Data("cafe\u{301}".utf8))
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'cafe\\u0301'")
     }
 

@@ -1,6 +1,7 @@
 import Foundation
 
-/// Calls back soon after a file has changed, and sometimes when it has not. Use it on the main queue only.
+/// Reports the contents of a file soon after they have changed, and sometimes when they have not. Use it on the main
+/// queue only.
 ///
 /// It looks at the path four times a second instead of keeping the file open, so replacing the file, or a folder above
 /// it, needs no special care.
@@ -9,8 +10,7 @@ final class FileWatcher: ObservableObject {
 
     deinit { stop() }
 
-    /// `onChange` returns whether it could read the file. If not, it is called again.
-    func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping () -> Bool) {
+    func start(url: URL, interval: TimeInterval = 0.25, onChange: @escaping (Data) -> Void) {
         stop()
         watch = Watch(url: url, interval: interval, onChange: onChange)
     }
@@ -27,15 +27,15 @@ final class FileWatcher: ObservableObject {
 /// One run of the watcher, from start to stop.
 private final class Watch {
     private let url: URL
-    private var onChange: (() -> Bool)?
+    private var onChange: ((Data) -> Void)?
     /// Looking at a file on a network volume that does not answer can block, so each watch has its own queue.
     private let queue = DispatchQueue(label: "FileWatcher")
     private let timer: DispatchSourceTimer
     // Only used on `queue`.
     private var rule = ReloadRule()
-    private var isReloading = false
+    private var isReporting = false
 
-    init(url: URL, interval: TimeInterval, onChange: @escaping () -> Bool) {
+    init(url: URL, interval: TimeInterval, onChange: @escaping (Data) -> Void) {
         self.url = url
         self.onChange = onChange
         timer = DispatchSource.makeTimerSource(queue: queue)
@@ -52,18 +52,37 @@ private final class Watch {
     func checkNow() { queue.sync(execute: check) }
 
     private func check() {
-        guard !isReloading else { return }
+        guard !isReporting else { return }
         let version = FileVersion(path: url.path)
-        guard rule.shouldReload(version) else { return }
-        isReloading = true
+        // If it is another file by now, or cannot be read, the next check decides again.
+        guard rule.shouldReload(version), let file = OpenFile(path: url.path), file.version == version,
+              let data = file.read() else { return }
+        rule.didReload(version)
+        isReporting = true
         DispatchQueue.main.async { [self] in
-            // The file can be replaced by another one while it is read.
-            let hasRead = onChange?() == true && FileVersion(path: url.path) == version
-            queue.async { [self] in
-                isReloading = false
-                if hasRead { rule.didReload(version) }
-            }
+            onChange?(data)
+            queue.async { [self] in isReporting = false }
         }
+    }
+}
+
+/// A file that stays the same one while it is read, whatever happens at its path.
+struct OpenFile {
+    let version: FileVersion
+    private let handle: FileHandle
+
+    init?(path: String) {
+        // Without O_NONBLOCK, opening a pipe that has taken the place of the file would wait for its writer.
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK)
+        guard descriptor >= 0 else { return nil }
+        handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, let version = FileVersion(file: info) else { return nil }
+        self.version = version
+    }
+
+    func read() -> Data? {
+        do { return try handle.readToEnd() ?? Data() } catch { return nil }
     }
 }
 
@@ -74,7 +93,9 @@ struct FileVersion: Equatable {
     let canMissEdits: Bool
     private let numbers: [Int]
 
-    init(_ info: stat) {
+    /// Nil if it is not a file.
+    init?(file info: stat) {
+        guard info.st_mode & S_IFMT == S_IFREG else { return nil }
         isEmpty = info.st_size == 0
         canMissEdits = info.st_mtimespec.tv_nsec == 0
         numbers = [Int(info.st_dev), Int(truncatingIfNeeded: info.st_ino), Int(info.st_size),
@@ -84,8 +105,8 @@ struct FileVersion: Equatable {
     /// Nil if there is no file.
     init?(path: String) {
         var info = stat()
-        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        self.init(info)
+        guard stat(path, &info) == 0 else { return nil }
+        self.init(file: info)
     }
 }
 

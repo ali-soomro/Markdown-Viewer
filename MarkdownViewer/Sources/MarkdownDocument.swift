@@ -33,13 +33,9 @@ final class MarkdownDocument: ReferenceFileDocument {
         FileWrapper(regularFileWithContents: Data(snapshot.utf8))
     }
 
-    /// Returns whether the file could be read.
-    @discardableResult
-    func reload(from url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url) else { return false }
+    func reload(from data: Data) {
         let str = TextDecoder.decode(data)
         if !str.hasSameScalars(as: text) { text = str }
-        return true
     }
 }
 

@@ -109,7 +109,7 @@ final class TextEncodingTests: XCTestCase {
         // Swift strings compare these as equal, but as link targets they name different files.
         let document = MarkdownDocument()
         document.text = "[a](caf\u{E9}.md)"
-        try reload(document, from: Data("[a](cafe\u{301}.md)".utf8))
+        document.reload(from: Data("[a](cafe\u{301}.md)".utf8))
         XCTAssertEqual(Array(document.text.unicodeScalars), Array("[a](cafe\u{301}.md)".unicodeScalars))
     }
 
@@ -119,7 +119,7 @@ final class TextEncodingTests: XCTestCase {
         let subscription = document.objectWillChange.sink { updates += 1 }
         defer { subscription.cancel() }
         for _ in 1...2 {
-            try reload(document, from: Data(sample.utf8))
+            document.reload(from: Data(sample.utf8))
             XCTAssertEqual(document.text, sample)
             XCTAssertEqual(updates, 1)
         }
@@ -133,14 +133,7 @@ final class TextEncodingTests: XCTestCase {
                        file: StaticString = #filePath, line: UInt = #line) throws {
         let reloaded = MarkdownDocument()
         reloaded.text = "old text"
-        try reload(reloaded, from: data)
+        reloaded.reload(from: data)
         XCTAssertEqual(Array(reloaded.text.unicodeScalars), Array(expected.unicodeScalars), file: file, line: line)
-    }
-
-    private func reload(_ document: MarkdownDocument, from data: Data) throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).md")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try data.write(to: url)
-        document.reload(from: url)
     }
 }

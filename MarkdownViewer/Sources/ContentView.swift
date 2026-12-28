@@ -18,8 +18,8 @@ struct ContentView: View {
 
     private func startWatching() {
         guard let url = fileURL else { return watcher.stop() }
-        watcher.start(url: url) {
-            document.reload(from: url)
+        watcher.start(url: url) { data in
+            document.reload(from: data)
         }
     }
 }
