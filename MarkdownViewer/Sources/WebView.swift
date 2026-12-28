@@ -5,13 +5,15 @@ import WebKit
 struct WebView: NSViewRepresentable, Equatable {
     let markdown: String
     let baseDirectory: URL?
+    /// Tests use one that takes notes from the first moment on.
+    var newCoordinator: () -> Coordinator = { Coordinator() }
 
     /// SwiftUI skips an update that compares equal, and strings do even if they spell é differently.
     static func == (old: WebView, new: WebView) -> Bool {
         old.markdown.hasSameScalars(as: new.markdown) && old.baseDirectory == new.baseDirectory
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { newCoordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -87,7 +89,7 @@ struct WebView: NSViewRepresentable, Equatable {
         return ("<script>\(text)</script>", "'sha256-\(hash)'")
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         var bridgeReady = false
         var pendingMarkdown: String?

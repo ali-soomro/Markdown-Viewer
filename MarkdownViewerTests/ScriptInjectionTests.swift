@@ -120,14 +120,26 @@ final class ScriptInjectionTests: XCTestCase {
         try await forEachDestination { page, destination in page.update(markdown: self.redirect(to: destination)) }
     }
 
-    /// WebKit takes a redirect to the page itself for a reload. Rendering again would bring the redirect back.
-    func testDiagramCannotRefreshThePageAgainAndAgain() async throws {
-        let page = try await PageHost.recordingBlocked()
-        let navigations = try NavigationRecorder(page)
-        page.update(markdown: redirect(to: try XCTUnwrap(try page.webView.url?.absoluteString)))
-        for _ in 0..<250 where navigations.decisions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
-        try await Task.sleep(nanoseconds: 1_000_000_000)
-        XCTAssertEqual(navigations.decisions.map(\.policy), [.cancel])
+    /// The document is there from the start, and the last address is the page's own, which WebKit takes for a reload.
+    /// Rendering again because of that would bring the redirect back, and so on.
+    func testDiagramInTheFirstDocumentCannotRedirectThePage() async throws {
+        let folder = URL(fileURLWithPath: "/System/Library/CoreServices", isDirectory: true)
+        for destination in ["about:blank", "http://127.0.0.1/", folder.absoluteString] {
+            let coordinator = RecordingCoordinator()
+            let page = PageHost(WebView(markdown: redirect(to: destination), baseDirectory: folder, newCoordinator: { coordinator }))
+            for _ in 0..<500 where coordinator.decisions.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
+            try await Task.sleep(nanoseconds: 500_000_000) // An allowed navigation shows its page only a while after.
+            XCTAssertEqual(coordinator.decisions.first?.policy, .allow, "The template")
+            let redirects = coordinator.decisions.dropFirst()
+            XCTAssertFalse(redirects.isEmpty, "Nothing tried to redirect, so this proves nothing")
+            for redirect in redirects {
+                XCTAssertEqual(redirect.url?.absoluteString, destination)
+                XCTAssertEqual(redirect.policy, .cancel)
+            }
+            XCTAssertEqual(coordinator.commits, 1, "Only the template")
+            XCTAssertFalse(coordinator.hasRenderedForANavigation)
+            try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
+        }
     }
 
     /// The first render can come before loading has finished, so that must not matter.

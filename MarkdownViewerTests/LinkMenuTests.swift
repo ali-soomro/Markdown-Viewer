@@ -29,9 +29,9 @@ final class LinkMenuTests: XCTestCase {
         let menu = MenuReader(click)
         try page.webView.uiDelegate = menu
         try page.webView.rightMouseDown(with: click)
-        for _ in 0..<250 where menu.offered == nil { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertNotNil(menu.offered, "WebKit showed no menu")
-        XCTAssertEqual(menu.offered?.contains("WKMenuItemIdentifierReload"), false)
+        for _ in 0..<250 where menu.visible == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(menu.proposed?.contains("WKMenuItemIdentifierReload"), true, "WebKit's own menu should have it")
+        XCTAssertEqual(menu.visible?.contains("WKMenuItemIdentifierReload"), false)
     }
 
     private func rightClick(at point: [Double], in page: PageHost) throws -> NSEvent {
@@ -49,8 +49,9 @@ final class LinkMenuTests: XCTestCase {
 private final class MenuReader: NSObject, WKUIDelegate {
     private let click: NSEvent
     private let choice: String?
-    /// The identifiers of the commands that a user could choose, once there was a menu.
-    private(set) var offered: [String]?
+    /// The identifiers of the commands in WebKit's menu, and of those a user would see, once there was a menu.
+    private(set) var proposed: [String]?
+    private(set) var visible: [String]?
 
     init(_ click: NSEvent, choosing choice: String? = nil) {
         self.click = click
@@ -59,12 +60,13 @@ private final class MenuReader: NSObject, WKUIDelegate {
 
     @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
     func webView(_ webView: WKWebView, proposed menu: NSMenu, element: Any?, userInfo: Any?, answer: @escaping (NSMenu?) -> Void) {
+        proposed = menu.items.compactMap { $0.identifier?.rawValue }
         // AppKit calls this just before it shows a menu.
         webView.willOpenMenu(menu, with: click)
         menu.update()
-        let items = menu.items.filter { $0.isEnabled && !$0.isHidden }
-        offered = items.compactMap { $0.identifier?.rawValue }
-        if let choice, let item = items.first(where: { $0.identifier?.rawValue == choice }) {
+        let items = menu.items.filter { !$0.isHidden }
+        visible = items.compactMap { $0.identifier?.rawValue }
+        if let choice, let item = items.first(where: { $0.identifier?.rawValue == choice }), item.isEnabled {
             _ = (item.target as? NSObject)?.perform(item.action, with: item)
         }
         answer(nil)

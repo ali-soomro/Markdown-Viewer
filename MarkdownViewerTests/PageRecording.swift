@@ -60,3 +60,29 @@ final class NavigationRecorder: NSObject, WKNavigationDelegate {
         decisions = []
     }
 }
+
+/// The page's own coordinator, which notes what it does from the first moment on.
+@MainActor
+final class RecordingCoordinator: WebView.Coordinator {
+    private(set) var decisions: [(url: URL?, policy: WKNavigationActionPolicy)] = []
+    private(set) var commits = 0
+    private(set) var renders = 0
+    /// Whether deciding about a navigation ever rendered the document.
+    private(set) var hasRenderedForANavigation = false
+
+    override func flush() {
+        renders += 1
+        super.flush()
+    }
+
+    override func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let before = renders
+        super.webView(webView, decidePolicyFor: navigationAction) { policy in
+            self.decisions.append((navigationAction.request.url, policy))
+            decisionHandler(policy)
+        }
+        if renders != before { hasRenderedForANavigation = true }
+    }
+
+    @objc func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { commits += 1 }
+}
