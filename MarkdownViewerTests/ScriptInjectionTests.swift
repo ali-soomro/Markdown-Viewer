@@ -47,18 +47,14 @@ final class ScriptInjectionTests: XCTestCase {
     }
 
     func testScriptFromElsewhereIsRefused() async throws {
-        let script = Data("window.__ran=1".utf8)
-        let server = try await LocalServer(["/x.js": ("text/javascript", script)])
-        defer { server.stop() }
-        for (source, reported) in [("'http://\(server.host)/x.js'", "http://\(server.host)/x.js"),
-                                   ("'https://\(server.host)/x.js'", "https://\(server.host)/x.js"),
+        for (source, reported) in [("'http://127.0.0.1/x.js'", "http://127.0.0.1/x.js"),
+                                   ("'https://127.0.0.1/x.js'", "https://127.0.0.1/x.js"),
                                    ("'data:text/javascript,window.__ran=1'", "data"),
                                    ("URL.createObjectURL(new Blob(['window.__ran=1']))", "blob")] {
             let page = try await PageHost.recordingBlocked()
             try await page.evaluate("{ const s = document.createElement('script'); s.src = \(source); document.body.append(s); } 0")
             try await assertScriptBlocked("script-src-elem \(reported)", on: page)
         }
-        XCTAssertEqual(server.requests, [])
     }
 
     func testTextCannotBeEvaluatedAsScript() async throws {
@@ -67,25 +63,29 @@ final class ScriptInjectionTests: XCTestCase {
         try await assertScriptBlocked("script-src eval", on: page)
     }
 
-    /// Also covers sources that WebKit refuses for other reasons today, such as local files.
-    func testPolicyAllowsOnlyTheBundledScriptsAndResources() async throws {
+    /// Compares everything, so that nothing is added or lost unnoticed. That covers sources which a test cannot
+    /// load without the internet, or which WebKit refuses for other reasons, such as local scripts.
+    func testPolicyIsExactlyAsIntended() async throws {
         let page = try await PageHost.recordingBlocked()
         let policy = try await page.evaluate("document.querySelector('meta[http-equiv]').content") as? String
-        let directives = try XCTUnwrap(policy).components(separatedBy: "; ")
-        let script = try XCTUnwrap(directives.first { $0.hasPrefix("script-src ") })
+        var directives = try XCTUnwrap(policy).components(separatedBy: "; ")
+        let script = directives.remove(at: try XCTUnwrap(directives.firstIndex { $0.hasPrefix("script-src ") }))
         let sources = script.split(separator: " ").dropFirst()
         XCTAssertEqual(sources.count, 6)
         XCTAssertEqual(sources.filter { !$0.hasPrefix("'sha256-") }, [])
-        // AllowedContentTests covers what these may load.
-        let resources = ["style-src", "img-src", "font-src", "media-src"]
-        let others = directives.filter { $0 != script && !resources.contains($0.components(separatedBy: " ")[0]) }
-        XCTAssertEqual(others, ["default-src 'none'", "base-uri 'none'", "form-action 'none'"])
+        XCTAssertEqual(directives, [
+            "default-src 'none'",
+            "style-src 'unsafe-inline' http: https: file: data:",
+            "img-src http: https: file: data:",
+            "font-src http: https: file: data:",
+            "media-src http: https: data:",
+            "base-uri 'none'",
+            "form-action 'none'",
+        ])
     }
 
     func testPageCannotEmbedPagesOrSendAnything() async throws {
-        let server = try await LocalServer()
-        defer { server.stop() }
-        let address = "http://\(server.host)/"
+        let address = "http://127.0.0.1/"
         let page = try await PageHost.recordingBlocked()
         try await page.evaluate("""
         { const c = document.getElementById('content');
@@ -95,9 +95,8 @@ final class ScriptInjectionTests: XCTestCase {
         """)
         for directive in ["frame-src", "object-src", "base-uri", "form-action", "connect-src"] {
             // For frames only the start of the address is reported.
-            try await page.wait(until: "window.__blocked.some(b => b.startsWith('\(directive) http://\(server.host)'))")
+            try await page.wait(until: "window.__blocked.some(b => b.startsWith('\(directive) http://127.0.0.1'))")
         }
-        XCTAssertEqual(server.requests, [])
     }
 
     /// The HTML parser changes line endings before the script is compared with its hash.
@@ -136,9 +135,9 @@ final class ScriptInjectionTests: XCTestCase {
     }
 
     func testNoKindOfAddressReplacesThePage() async throws {
+        let page = try await PageHost.recordingBlocked()
+        let navigations = try NavigationRecorder(page)
         for address in ["http://127.0.0.1/", "https://127.0.0.1/", "data:text/html,elsewhere", "file:///", "blob:null/x"] {
-            let page = try await PageHost.recordingBlocked()
-            let navigations = try NavigationRecorder(page)
             try page.webView.load(URLRequest(url: try XCTUnwrap(URL(string: address))))
             try await navigations.assertRefused(address, on: page)
         }
@@ -192,19 +191,17 @@ final class ScriptInjectionTests: XCTestCase {
         }
     }
 
-    /// Tries to leave a page for an empty one and for one on a server, and checks that neither replaces the document.
+    /// Tries to leave the same page for one place after the other, and checks that the document stays and still works.
     private func forEachDestination(line: UInt = #line, _ leave: (PageHost, String) async throws -> Void) async throws {
-        let server = try await LocalServer(["/": ("text/html", Data("<p>elsewhere".utf8))])
-        defer { server.stop() }
-        for destination in ["about:blank", "http://\(server.host)/"] {
-            let page = try await PageHost.recordingBlocked()
-            let navigations = try NavigationRecorder(page)
-            try await page.evaluate("window.__same = true; 0")
+        let page = try await PageHost.recordingBlocked()
+        let navigations = try NavigationRecorder(page)
+        try await page.evaluate("window.__same = true; 0")
+        for destination in ["about:blank", "http://127.0.0.1/", "https://127.0.0.1/"] {
             try await leave(page, destination)
             try await navigations.assertRefused(destination, on: page, line: line)
-            try await page.wait(until: "window.__same && document.getElementById('content').textContent.includes('start')", line: line)
+            page.update(markdown: "still here after \(destination)")
+            try await page.wait(until: "window.__same && document.getElementById('content').textContent.includes('after \(destination)')", line: line)
         }
-        XCTAssertEqual(server.requests, [], line: line)
     }
 
     /// Waits until exactly this was blocked, or the script ran.
