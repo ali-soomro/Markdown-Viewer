@@ -113,12 +113,12 @@ struct WebView: NSViewRepresentable, Equatable {
         /// Called when a new page takes the place of this one, and when the window lets go of it.
         func retire() {
             guard !isRetired else { return }
-            pendingMarkdown = "" // This also ends drawings that are under way.
-            if bridgeReady { flush() }
             isRetired = true
             images?.stopAll()
-            webView?.stopLoading()
-            if let webView, let window = webView.window, window.firstResponder === webView { window.makeFirstResponder(nil) }
+            guard let webView else { return }
+            webView.stopLoading()
+            webView.evaluateJavaScript("document.body?.remove()", completionHandler: nil) // also drawings that are under way
+            if let view = webView.window?.firstResponder as? NSView, view.isDescendant(of: webView) { webView.window?.makeFirstResponder(nil) }
         }
 
         /// Paths in the document start at its folder.

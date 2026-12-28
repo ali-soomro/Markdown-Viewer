@@ -207,6 +207,20 @@ final class PageRecoveryTests: XCTestCase {
     }
 
     /// SwiftUI makes the new page before it lets go of the old one.
+    func testANewPageRetiresTheOldOneWhileThatIsStillThere() async throws {
+        func pages(_ count: Int) -> some View {
+            VStack { ForEach(0..<count, id: \.self) { _ in WebView(markdown: "text", baseDirectory: self.old, recovery: self.recovery) } }
+        }
+        let host = PageHost(pages(1))
+        try await host.wait(until: "document.querySelector('#content p')", timeout: 60)
+        let webView = try host.webView, coordinator = try host.coordinator
+        XCTAssertFalse(coordinator.isRetired)
+        host.update(pages(2))
+        for _ in 0..<1500 where !coordinator.isRetired { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(coordinator.isRetired)
+        XCTAssertNotNil(webView.window)
+    }
+
     func testAPageStopsAsSoonAsThereIsANewOne() async throws {
         let page = PageHost(WebView(markdown: "[text](https://example.invalid/)", baseDirectory: old, recovery: recovery))
         try await page.wait(until: "document.querySelector('#content a')", timeout: 60)
@@ -214,10 +228,15 @@ final class PageRecoveryTests: XCTestCase {
         let webView = try page.webView, coordinator = try page.coordinator, window = try XCTUnwrap(webView.window)
         for _ in 0..<500 where window.firstResponder !== webView { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertIdentical(window.firstResponder, webView)
+        let field = NSTextField() // stands in for a control that WebKit adds
+        webView.addSubview(field)
+        XCTAssertTrue(window.makeFirstResponder(field))
 
-        // WebKit asks about a click, and an image is being opened.
-        let workspace = RecordingWorkspace(), clicks = QuestionHolder(), images = try XCTUnwrap(coordinator.images), openFile = images.openFile
-        let isOpening = expectation(description: "An image is being opened"), answer = DispatchSemaphore(value: 0)
+        // WebKit asks about a click, and an image is being read.
+        try Data(count: 2_500_000).write(to: old.appendingPathComponent("large.png"))
+        let workspace = RecordingWorkspace(), clicks = QuestionHolder(), images = try XCTUnwrap(coordinator.images)
+        let openFile = images.openFile, readPart = images.readPart, isReading = expectation(description: "An image is being read")
+        let answer = DispatchSemaphore(value: 0), opened = expectation(description: "Only one image is opened")
         defer {
             clicks.take()?.decide(.cancel)
             answer.signal()
@@ -228,18 +247,23 @@ final class PageRecoveryTests: XCTestCase {
         for _ in 0..<1500 where clicks.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         webView.navigationDelegate = coordinator
         images.openFile = {
-            isOpening.fulfill() // fails if another image is opened
-            _ = answer.wait(timeout: .now() + 60)
+            opened.fulfill() // fails the second time
             return openFile($0)
         }
-        try await page.evaluate("new Image().src = 'local-image:///?a.png'; 0")
-        await fulfillment(of: [isOpening], timeout: 60)
+        images.readPart = {
+            isReading.fulfill() // fails the second time
+            _ = answer.wait(timeout: .now() + 60)
+            return try readPart($0, $1)
+        }
+        try await page.evaluate("new Image().src = 'local-image:///?large.png'; 0")
+        await fulfillment(of: [opened, isReading], timeout: 60)
         XCTAssertEqual(images.running.count, 1)
 
         let newPage = WebView.Coordinator()
         newPage.recovery = recovery
         recovery.use(newPage, in: old)
         XCTAssertTrue(images.running.isEmpty, "Nobody needs the image any more")
+        answer.signal()
         XCTAssertIdentical(window.firstResponder, window)
         XCTAssertFalse(window.makeFirstResponder(webView) && window.firstResponder === webView)
         let click = try XCTUnwrap(clicks.take())
@@ -250,8 +274,8 @@ final class PageRecoveryTests: XCTestCase {
         XCTAssertEqual(workspace.requests, [])
         coordinator.pendingMarkdown = "late"
         coordinator.webView(webView, didFinish: coordinator.templateNavigation)
-        let text = try await page.evaluate("document.querySelector('#content').textContent") as? String
-        XCTAssertEqual(text, "", "This also ends drawings that are under way")
+        let isEmpty = try await page.evaluate("document.body === null") as? Bool
+        XCTAssertEqual(isEmpty, true, "Diagrams are drawn at the end of the body, not in the document")
         let result = try await webView.callAsyncJavaScript("""
             return await new Promise(resolve => {
               const image = new Image();
