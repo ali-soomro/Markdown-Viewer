@@ -57,7 +57,7 @@ struct ReloadRule {
 
     mutating func shouldReload(_ version: FileVersion?) -> Bool {
         // Saving often starts by emptying the file, so an empty one gets two seconds, and new text starts over.
-        if version == nil || version?.isEmpty != last?.isEmpty { checksWithNews = 0 }
+        if version?.isEmpty != last?.isEmpty { checksWithNews = 0 }
         let isSettled = version == last
         last = version
         checksSinceReload += 1
