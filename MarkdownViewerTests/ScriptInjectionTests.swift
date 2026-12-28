@@ -129,7 +129,7 @@ final class ScriptInjectionTests: XCTestCase {
         let folder = URL(fileURLWithPath: "/System/Library/CoreServices", isDirectory: true)
         for destination in ["about:blank", "http://127.0.0.1/", folder.absoluteString] {
             let diagram = redirect(to: destination)
-            for (first, last) in [(diagram, "start"), ("start", diagram)] {
+            for (first, last) in [(diagram, "plain"), ("plain", diagram)] {
                 let coordinator = RecordingCoordinator()
                 coordinator.lastMarkdown = last
                 coordinator.firstFrame = "http://127.0.0.1/frame"
@@ -149,7 +149,11 @@ final class ScriptInjectionTests: XCTestCase {
                 for decision in refused { XCTAssertEqual(decision.policy, .cancel) }
                 XCTAssertEqual(coordinator.commits, 1, "Only the template")
                 XCTAssertEqual(coordinator.renders, 2)
-                try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
+                let (shown, gone) = last == diagram ? ("start", "plain") : ("plain", "start")
+                try await page.wait(until: """
+                    (text => text.includes('\(shown)') && !text.includes('\(gone)'))(document.getElementById('content').textContent)
+                      && \(last == diagram ? "" : "!")document.querySelector('.mermaid')
+                    """, timeout: 30)
             }
         }
     }
@@ -241,7 +245,7 @@ final class ScriptInjectionTests: XCTestCase {
     }
 
     func testDiagramsStillWork() async throws {
-        let page = PageHost(markdown: """
+        let page = try await PageHost.loaded(markdown: """
         ```mermaid
         graph TD
             A[One] --> B[Two]
@@ -252,16 +256,15 @@ final class ScriptInjectionTests: XCTestCase {
             A->>B: hello
         ```
         """)
-        // The diagram's own <style> must still apply: without it, its boxes are black. Both in one look at the page,
-        // which can be rendered again at any moment while it starts.
+        // The diagram's own <style> must still apply: without it, its boxes are black.
         try await page.wait(until: """
             document.querySelectorAll('#content .mermaid svg').length === 2
               && !['', 'rgb(0, 0, 0)'].includes(getComputedStyle(document.querySelector('#content .mermaid .node rect')).fill)
-            """)
+            """, timeout: 30)
     }
 
     func testCodeIsColoredInLightAndDarkMode() async throws {
-        let page = PageHost(markdown: "```swift\nlet x = 1\n```")
+        let page = try await PageHost.loaded(markdown: "```swift\nlet x = 1\n```")
         try await page.wait(until: "document.querySelector('#content .hljs-keyword')")
         for (appearance, color) in [(NSAppearance.Name.aqua, "rgb(215, 58, 73)"), (.darkAqua, "rgb(255, 123, 114)")] {
             try page.webView.appearance = NSAppearance(named: appearance)

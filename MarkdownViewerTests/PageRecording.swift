@@ -2,6 +2,16 @@ import WebKit
 import XCTest
 
 extension PageHost {
+    /// A page that shows this after it has loaded. While it loads, it is rendered twice, so a test could look at the first.
+    static func loaded(markdown: String) async throws -> PageHost {
+        let page = PageHost(markdown: "not yet")
+        try await page.wait(until: "document.querySelector('#content p')", timeout: 30)
+        try await page.settle()
+        page.update(markdown: markdown)
+        try await page.wait(until: "!document.getElementById('content').textContent.includes('not yet')", timeout: 30)
+        return page
+    }
+
     /// Opens a page that records what its content security policy blocks, such as "img-src http://example.com/a.png".
     static func recordingBlocked() async throws -> PageHost {
         let page = PageHost(markdown: "start")

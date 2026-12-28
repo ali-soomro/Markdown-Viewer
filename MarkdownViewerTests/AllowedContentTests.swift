@@ -5,13 +5,13 @@ import XCTest
 @MainActor
 final class AllowedContentTests: XCTestCase {
     func testImageIsShown() async throws {
-        let page = PageHost(markdown: "![a](data:image/png;base64,\(try image().base64EncodedString()))")
+        let page = try await PageHost.loaded(markdown: "![a](data:image/png;base64,\(try image().base64EncodedString()))")
         try await page.wait(until: "document.querySelector('#content img')?.naturalWidth === 7")
     }
 
     /// `@import` only works at the start of a stylesheet, where Mermaid never puts `themeCSS`, so this uses a label.
     func testStylesheetInADiagramApplies() async throws {
-        let page = PageHost(markdown: """
+        let page = try await PageHost.loaded(markdown: """
         ```mermaid
         sequenceDiagram
             participant A as Alice<style>@import "data:text/css,.actor{outline:5px%20solid%20red}"</style> $$x$$
@@ -22,7 +22,7 @@ final class AllowedContentTests: XCTestCase {
     }
 
     func testFontInADiagramAppliesToItsLabels() async throws {
-        let page = PageHost(markdown: """
+        let page = try await PageHost.loaded(markdown: """
         ```mermaid
         ---
         config:
@@ -45,9 +45,7 @@ final class AllowedContentTests: XCTestCase {
             "/a.css": ("text/css", Data("#styled { outline: 5px solid red }".utf8)),
             "/a.ttf": ("font/ttf", XCTUnwrap(Data(base64Encoded: boxesFont))),
         ])
-        let page = PageHost(markdown: "text")
-        try await page.wait(until: "document.querySelector('#content p')")
-        try await page.settle()
+        let page = try await PageHost.loaded(markdown: "text")
         try await page.evaluate("""
         document.getElementById('content').innerHTML = `<img src="\(server.address)/a.png">
           <style>@import "\(server.address)/a.css";</style><p id="styled">text</p>
