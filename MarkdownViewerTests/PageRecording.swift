@@ -71,8 +71,8 @@ final class RecordingCoordinator: WebView.Coordinator {
     private(set) var decisionsBeforeFinish: Int?
     /// The address of a frame that is there before anything else in the page.
     var firstFrame: String?
-    /// Tells the frame the decision, which has to wait for this. Until then, the page cannot finish loading.
-    private(set) var releaseFirstFrame: (() -> Void)?
+    /// The decision about that frame, which it only gets from `answerFirstFrame`. Until then, the page cannot finish loading.
+    private(set) var answerForFirstFrame: (() -> Void)?
 
     override weak var webView: WKWebView? {
         didSet {
@@ -91,12 +91,19 @@ final class RecordingCoordinator: WebView.Coordinator {
     override func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         super.webView(webView, decidePolicyFor: navigationAction) { policy in
             self.decisions.append((navigationAction.request.url, policy))
-            if navigationAction.targetFrame?.isMainFrame == false && self.firstFrame != nil {
-                self.releaseFirstFrame = { decisionHandler(policy) }
+            if navigationAction.request.url?.absoluteString == self.firstFrame {
+                self.answerForFirstFrame = { decisionHandler(policy) }
             } else {
                 decisionHandler(policy)
             }
         }
+    }
+
+    /// WebKit needs an answer to every question, so call this even if the test fails. Later questions are answered at once.
+    func answerFirstFrame() {
+        let answer = answerForFirstFrame
+        (firstFrame, answerForFirstFrame) = (nil, nil)
+        answer?()
     }
 
     override func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
