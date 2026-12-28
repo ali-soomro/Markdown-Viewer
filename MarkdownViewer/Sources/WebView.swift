@@ -19,7 +19,7 @@ struct WebView: NSViewRepresentable, Equatable {
         config.userContentController = userContent
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
@@ -121,4 +121,10 @@ struct WebView: NSViewRepresentable, Equatable {
             }
         }
     }
+}
+
+private final class PageView: WKWebView {
+    /// Typing in a field on the page would otherwise add undo steps to the document, which mark it as edited, and
+    /// closing it would then try to save it.
+    override var undoManager: UndoManager? { nil }
 }

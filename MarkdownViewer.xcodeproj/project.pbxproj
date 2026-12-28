@@ -15,6 +15,7 @@
 		B0000000000000000000B006 /* LinkAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A006 /* LinkAction.swift */; };
 		B0000000000000000000B010 /* Resources in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A011 /* Resources */; };
 		B0000000000000000000B011 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A012 /* AppIcon.icns */; };
+		B0000000000000000000B101 /* MarkdownViewerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A001 /* MarkdownViewerApp.swift */; };
 		B0000000000000000000B102 /* MarkdownDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A002 /* MarkdownDocument.swift */; };
 		B0000000000000000000B103 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A003 /* ContentView.swift */; };
 		B0000000000000000000B104 /* WebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A004 /* WebView.swift */; };
@@ -224,6 +225,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B0000000000000000000B101 /* MarkdownViewerApp.swift in Sources */,
 				B0000000000000000000B102 /* MarkdownDocument.swift in Sources */,
 				B0000000000000000000B103 /* ContentView.swift in Sources */,
 				B0000000000000000000B104 /* WebView.swift in Sources */,
