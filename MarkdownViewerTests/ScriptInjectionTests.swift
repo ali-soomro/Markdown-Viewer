@@ -57,7 +57,9 @@ final class ScriptInjectionTests: XCTestCase {
     /// load without the internet, or which WebKit refuses for other reasons, such as local scripts.
     func testPolicyIsExactlyAsIntended() async throws {
         let page = try await PageHost.recordingBlocked()
-        let policy = try await page.evaluate("document.head.querySelector('meta[http-equiv=Content-Security-Policy]').content") as? String
+        let policies = try await page.evaluate("Array.from(document.querySelectorAll('meta[http-equiv=Content-Security-Policy]'), meta => meta.content)") as? [String]
+        XCTAssertEqual(policies?.count, 1)
+        let policy = policies?.first
         var directives = try XCTUnwrap(policy).components(separatedBy: "; ")
         let script = directives.remove(at: try XCTUnwrap(directives.firstIndex { $0.hasPrefix("script-src ") }))
         let scripts = try await page.evaluate("Array.from(document.scripts, script => script.textContent)") as? [String]
@@ -112,17 +114,38 @@ final class ScriptInjectionTests: XCTestCase {
     }
 
     func testDiagramCannotRedirectThePage() async throws {
-        try await forEachDestination { page, destination in
-            page.update(markdown: """
-            start
+        try await forEachDestination { page, destination in page.update(markdown: self.redirect(to: destination)) }
+    }
 
-            ```mermaid
-            sequenceDiagram
-                participant A as Alice<meta http-equiv="refresh" content="0,\(destination)"> $$x$$
-                A->>A: hello
-            ```
-            """)
+    /// The first render can come before the page has finished loading.
+    func testDiagramInTheFirstDocumentCannotRedirectThePage() async throws {
+        for destination in ["about:blank", "http://127.0.0.1/"] {
+            let page = PageHost(markdown: redirect(to: destination))
+            let navigations = try NavigationRecorder(page)
+            for _ in 0..<250 where navigations.decisions.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
+            try await Task.sleep(nanoseconds: 500_000_000) // An allowed navigation shows its page only a while after.
+            XCTAssertEqual(navigations.decisions.first?.policy, .allow, "The template")
+            let redirects = navigations.decisions.dropFirst() // One for each render, and there can be two.
+            XCTAssertFalse(redirects.isEmpty)
+            for redirect in redirects {
+                XCTAssertEqual(redirect.url?.absoluteString, destination)
+                XCTAssertEqual(redirect.policy, .cancel)
+            }
+            XCTAssertEqual(navigations.commits, 1, "Only the template")
+            try await page.wait(until: "document.getElementById('content')?.textContent.includes('start')")
         }
+    }
+
+    private func redirect(to destination: String) -> String {
+        """
+        start
+
+        ```mermaid
+        sequenceDiagram
+            participant A as Alice<meta http-equiv="refresh" content="0,\(destination)"> $$x$$
+            A->>A: hello
+        ```
+        """
     }
 
     func testPageScriptCannotNavigateAway() async throws {
@@ -180,6 +203,7 @@ final class ScriptInjectionTests: XCTestCase {
 
     func testCodeIsColoredInLightAndDarkMode() async throws {
         let page = PageHost(markdown: "```swift\nlet x = 1\n```")
+        try await page.wait(until: "document.querySelector('#content .hljs-keyword')")
         for (appearance, color) in [(NSAppearance.Name.aqua, "rgb(215, 58, 73)"), (.darkAqua, "rgb(255, 123, 114)")] {
             try page.webView.appearance = NSAppearance(named: appearance)
             try await page.wait(until: "(k => k && getComputedStyle(k).color === '\(color)')(document.querySelector('#content .hljs-keyword'))")

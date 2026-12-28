@@ -22,9 +22,14 @@ final class AllowedContentTests: XCTestCase {
     }
 
     func testFontInADiagramAppliesToItsLabels() async throws {
-        // Any font will do.
+        // Any font that has the letters will do.
         let files = CTFontManagerCopyAvailableFontURLs() as? [URL] ?? []
-        let font = try XCTUnwrap(files.lazy.filter { $0.pathExtension == "ttf" }.compactMap { try? Data(contentsOf: $0) }.first)
+        let font = try XCTUnwrap(files.lazy.filter { $0.pathExtension == "ttf" }.compactMap { try? Data(contentsOf: $0) }.first { data in
+            guard let font = CTFontManagerCreateFontDescriptorFromData(data as CFData) else { return false }
+            let letters = Array("OneTwo".utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: letters.count)
+            return CTFontGetGlyphsForCharacters(CTFontCreateWithFontDescriptor(font, 12, nil), letters, &glyphs, letters.count)
+        })
         let page = PageHost(markdown: """
         ```mermaid
         ---
