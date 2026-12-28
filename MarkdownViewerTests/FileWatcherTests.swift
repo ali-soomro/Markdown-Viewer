@@ -54,16 +54,28 @@ final class FileWatcherTests: XCTestCase {
         }
     }
 
-    /// Other tests show that the timer works. How punctual it is depends on the computer.
-    func testAsksForFourChecksASecond() {
-        let watcher = FileWatcher()
-        var asked: [TimeInterval] = []
-        watcher.steps.schedule = { timer, first, interval in
-            asked += [first, interval]
-            timer.schedule(deadline: .distantFuture)
+    /// A busy computer can make a check late, so this tries again until three in a row are on time.
+    func testChecksFourTimesASecond() async throws {
+        for _ in 1...40 {
+            let watcher = FileWatcher()
+            let isDone = expectation(description: "Three checks")
+            var times: [ContinuousClock.Instant] = [] // only used by the checks, until there are four
+            watcher.steps.look = { path in
+                if times.count < 4 {
+                    times.append(ContinuousClock.now)
+                    if times.count == 4 { isDone.fulfill() }
+                }
+                return FileVersion(path: path)
+            }
+            times = [ContinuousClock.now]
+            watcher.start(url: file) { _ in }
+            await fulfillment(of: [isDone], timeout: 60)
+            watcher.stop()
+            guard times.count == 4 else { return }
+            XCTAssertGreaterThan(times[3] - times[0], .milliseconds(700), "Three quarters of a second")
+            if zip(times, times.dropFirst()).allSatisfy({ $1 - $0 < .milliseconds(280) }) { return }
         }
-        watcher.start(url: file) { _ in }
-        XCTAssertEqual(asked, [0.25, 0.25])
+        XCTFail("The checks never came in time")
     }
 
     func testOnlyTheReportIsOnTheMainThread() async throws {
@@ -325,6 +337,9 @@ final class FileWatcherTests: XCTestCase {
         try write("two")
         try await wait { second.text == "two" }
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'two'")
+        try write("two and more")
+        try await wait { second.text == "two and more" }
+        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'two and more'", timeout: 20)
         XCTAssertEqual(first.text, "one")
 
         let oldWatch = try XCTUnwrap(watcher.watch)
@@ -332,12 +347,14 @@ final class FileWatcherTests: XCTestCase {
         try Data("other".utf8).write(to: other)
         page.update(ContentView(document: second, fileURL: other))
         try await wait { second.text == "other" }
+        try Data("other, edited".utf8).write(to: other)
+        try await wait { second.text == "other, edited" }
         try write("three")
         for _ in 1...5 {
             oldWatch.checkNow()
             await reportsAreDone()
         }
-        XCTAssertEqual([first.text, second.text], ["one", "other"])
+        XCTAssertEqual([first.text, second.text], ["one", "other, edited"])
 
         let lastWatch = try XCTUnwrap(watcher.watch)
         page.update(ContentView(document: second, fileURL: nil))
@@ -347,7 +364,7 @@ final class FileWatcherTests: XCTestCase {
             lastWatch.checkNow()
             await reportsAreDone()
         }
-        XCTAssertEqual(second.text, "other")
+        XCTAssertEqual(second.text, "other, edited")
     }
 
     private func check(_ watcher: FileWatcher, times: Int) async {

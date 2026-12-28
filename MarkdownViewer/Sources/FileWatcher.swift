@@ -11,9 +11,6 @@ final class FileWatcher: ObservableObject {
         var look: (String) -> FileVersion? = { FileVersion(path: $0) }
         var open: (String) -> OpenFile? = { OpenFile(path: $0) }
         var decode: (Data) -> String = TextDecoder.decode
-        var schedule: (DispatchSourceTimer, _ first: TimeInterval, _ interval: TimeInterval) -> Void = { timer, first, interval in
-            timer.schedule(deadline: .now() + first, repeating: interval)
-        }
     }
 
     var steps = Steps()
@@ -52,7 +49,7 @@ final class Watch {
         self.steps = steps
         self.onChange = onChange
         timer = DispatchSource.makeTimerSource(queue: queue)
-        steps.schedule(timer, interval, interval)
+        timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { [weak self] in self?.check() }
         timer.resume()
     }
