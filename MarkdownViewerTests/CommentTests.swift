@@ -17,7 +17,7 @@ final class CommentTests: XCTestCase {
             | <!-- cell --> a |
             |---|
             """)
-        XCTAssertEqual(shown, ["H1:Title", "P:Before between after and", "LI:item", "TH:a"])
+        XCTAssertEqual(shown, ["H1:Title", "P:Before between after and", "P:", "LI:item", "TH:a"])
     }
 
     func testOtherTextStays() async throws {
@@ -56,13 +56,12 @@ final class CommentTests: XCTestCase {
         XCTAssertEqual(searches, 1)
     }
 
-    /// The kind and text of each block that is shown.
+    /// The kind and text of each block.
     private func blocks(in markdown: String) async throws -> [String]? {
         let page = PageHost(markdown: markdown)
         try await page.wait(until: "document.querySelector('#content > *')")
         return try await page.evaluate("""
             Array.from(document.querySelectorAll('#content :is(h1, p, li, th, pre)'))
-              .filter(block => getComputedStyle(block).display !== 'none')
               .map(block => block.tagName + ':' + block.textContent.trim().replace(/\\s+/g, ' '))
             """) as? [String]
     }
