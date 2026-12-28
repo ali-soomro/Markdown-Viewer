@@ -131,6 +131,27 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(emptiedAfter, [[], []], "An empty file has to wait")
     }
 
+    func testAnEmptyFileIsShownAfterTheNinthCheck() async throws {
+        let watcher = FileWatcher()
+        var seen: [Data] = []
+        watcher.start(url: file, interval: 3600) { seen.append($0) }
+        await check(watcher, times: 2)
+        try write("")
+        await check(watcher, times: 8)
+        XCTAssertEqual(seen, [Data("one".utf8)])
+        await check(watcher, times: 1)
+        XCTAssertEqual(seen, [Data("one".utf8), Data()])
+    }
+
+    func testAFileThatWasEmptyDuringTheReadIsNotRead() throws {
+        let emptiedAfter = try XCTUnwrap(OpenFile(path: file.path, didRead: { try? self.write("") }))
+        XCTAssertNil(emptiedAfter.read())
+        try write("one")
+        let filledAgain = try XCTUnwrap(OpenFile(path: file.path, didRead: { try? self.write("two") }))
+        try write("")
+        XCTAssertNil(filledAgain.read())
+    }
+
     func testAnOpenFileStaysTheSameWhateverHappensAtItsPath() throws {
         let opened = try XCTUnwrap(OpenFile(path: file.path))
         XCTAssertEqual(opened.version, FileVersion(path: file.path))
@@ -144,7 +165,13 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertNil(OpenFile(path: folder.path))
         let pipe = folder.appendingPathComponent("pipe").path
         XCTAssertEqual(mkfifo(pipe, 0o600), 0)
-        XCTAssertNil(OpenFile(path: pipe)) // This must not wait for someone to write to it.
+        // Opening it must not wait for a writer. If it does, this one ends the wait.
+        var hasWaited = false
+        let writer = DispatchWorkItem { hasWaited = true; close(open(pipe, O_WRONLY | O_NONBLOCK)) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: writer)
+        XCTAssertNil(OpenFile(path: pipe))
+        writer.cancel()
+        XCTAssertFalse(hasWaited)
         XCTAssertNil(FileVersion(path: pipe))
     }
 
@@ -159,13 +186,17 @@ final class FileWatcherTests: XCTestCase {
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'two'")
         XCTAssertEqual(first.text, "one")
 
+        let oldWatch = try XCTUnwrap(watcher.watch)
         let other = folder.appendingPathComponent("b.md")
         try Data("other".utf8).write(to: other)
         page.update(ContentView(document: second, fileURL: other))
         try await wait { second.text == "other" }
         try write("three")
-        await check(watcher, times: 5)
-        XCTAssertEqual(second.text, "other")
+        for _ in 1...5 {
+            oldWatch.checkNow()
+            await reportsAreDone()
+        }
+        XCTAssertEqual([first.text, second.text], ["one", "other"])
 
         page.update(ContentView(document: second, fileURL: nil))
         await reportsAreDone()

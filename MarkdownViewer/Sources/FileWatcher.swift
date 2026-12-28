@@ -7,8 +7,8 @@ import Foundation
 /// it, needs no special care.
 final class FileWatcher: ObservableObject {
     /// Tests replace this to change the file at a certain moment.
-    var openFile = OpenFile.init(path:)
-    private var watch: Watch?
+    var openFile: (String) -> OpenFile? = { OpenFile(path: $0) }
+    private(set) var watch: Watch?
 
     deinit { stop() }
 
@@ -27,7 +27,7 @@ final class FileWatcher: ObservableObject {
 }
 
 /// One run of the watcher, from start to stop.
-private final class Watch {
+final class Watch {
     private let url: URL
     private let openFile: (String) -> OpenFile?
     private var onChange: ((Data) -> Void)?
@@ -76,7 +76,8 @@ struct OpenFile {
     /// Nil if it cannot be read, or if it is emptied meanwhile.
     var read: () -> Data?
 
-    init?(path: String) {
+    /// Tests use `didRead` to change the file before the last look at it.
+    init?(path: String, didRead: @escaping () -> Void = {}) {
         // Without O_NONBLOCK, opening a pipe that has taken the place of the file would wait for its writer.
         let descriptor = open(path, O_RDONLY | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
@@ -84,9 +85,10 @@ struct OpenFile {
         guard let version = FileVersion(descriptor: descriptor) else { return nil }
         self.version = version
         read = {
-            guard let data = try? handle.readToEnd() ?? Data(), data.isEmpty == version.isEmpty,
-                  FileVersion(descriptor: handle.fileDescriptor)?.isEmpty == version.isEmpty else { return nil }
-            return data
+            guard let data = try? handle.readToEnd() ?? Data() else { return nil }
+            didRead()
+            let isStillEmpty = FileVersion(descriptor: handle.fileDescriptor)?.isEmpty
+            return data.isEmpty == version.isEmpty && isStillEmpty == version.isEmpty ? data : nil
         }
     }
 }
