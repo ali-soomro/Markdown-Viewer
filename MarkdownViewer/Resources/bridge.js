@@ -19,7 +19,7 @@
     }
   });
 
-  md.use(window.markdownitTaskLists, { enabled: true, label: true });
+  md.use(window.markdownitTaskLists, { enabled: false, label: true }); // read-only, like the viewer
   if (window.markdownItAnchor) md.use(window.markdownItAnchor.default || window.markdownItAnchor);
 
   function escapeHtml(s) {
