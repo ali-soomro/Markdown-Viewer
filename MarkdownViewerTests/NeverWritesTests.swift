@@ -32,7 +32,9 @@ final class NeverWritesTests: XCTestCase {
         window.contentView?.addSubview(try page.webView)
         for command in [#selector(NSDocument.save(_:)), #selector(NSDocument.saveAs(_:))] {
             window.errors = []
-            XCTAssertTrue(window.tryToPerform(command, with: nil))
+            // The window itself, because AppKit asks the document before anything that comes after the window.
+            guard window.responds(to: command) else { XCTFail("\(command) reaches the document"); continue }
+            window.perform(command, with: nil)
             XCTAssertEqual(window.errors.map { ($0 as? CocoaError)?.code }, [.fileWriteNoPermission])
             // The About panel is one. Without a document, the menu must not offer the commands there.
             XCTAssertFalse(NSPanel.instancesRespond(to: command))
