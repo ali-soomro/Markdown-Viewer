@@ -175,16 +175,25 @@
       const id = 'mermaid-' + (++diagramCount) + '-' + Math.floor(performance.now());
       const container = document.createElement('div');
       container.className = 'mermaid';
+      // Mermaid draws here and waits for all pictures in the diagram. Nobody sees it, so no key should lead to its links,
+      // and pictures that only load when they are visible have to load at once.
+      const drawing = document.createElement('div');
+      drawing.className = 'diagram-drawing';
+      drawing.inert = true;
+      new MutationObserver(() => drawing.querySelectorAll('img[loading]').forEach(picture => { picture.loading = 'eager'; }))
+        .observe(drawing, { childList: true, subtree: true });
+      document.body.append(drawing);
       try {
         await (endlessDiagramsRefused ??= refuseEndlessDiagrams());
-        const { svg } = await window.mermaid.render(id, src);
+        const { svg } = await window.mermaid.render(id, src, drawing);
         container.innerHTML = svg;
       } catch (e) {
-        // Mermaid leaves the element it was drawing in, and maybe a graphic for measuring text or its element "cy", at
-        // the end of the page. It may already draw the next diagram there, but in another element, and it needs the
-        // other two only within a single step. The page itself has nothing but the document in its body.
-        document.querySelectorAll('body > #d' + id + ', body > svg, body > #cy').forEach(element => element.remove());
+        // Mermaid can leave a graphic for measuring text or its element "cy" at the end of the page. It needs them only
+        // within a single step, so another diagram does not miss them. The page itself has nothing but the document there.
+        document.querySelectorAll('body > svg, body > #cy').forEach(element => element.remove());
         container.innerHTML = '<pre class="mermaid-error">Mermaid error: ' + escapeHtml(String(e && e.message || e)) + '</pre>';
+      } finally {
+        drawing.remove();
       }
       if (!block.isConnected) return; // the document was rendered again, and "reading" belongs to the new one
       if (reading?.y !== window.scrollY) keepInPlace(null); // the reader has scrolled

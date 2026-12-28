@@ -382,8 +382,12 @@ final class ReadingPositionTests: XCTestCase {
             before
             """) as? Double ?? 0
         try await page.wait(until: "held.length === 1", timeout: 60)
-        try await page.evaluate("document.body.style.maxWidth = '500px'; 0")
+        let position = try await page.evaluate("scrollY") as? Int
+        try page.webView.window?.setContentSize(NSSize(width: 500, height: 700))
+        try await page.wait(until: "innerWidth === 500")
         try await waitForFrames(page)
+        let positionNow = try await page.evaluate("scrollY") as? Int
+        XCTAssertEqual(positionNow, position)
         let isOff = "!CSS.supports('overflow-anchor', 'none') || getComputedStyle(document.documentElement).overflowAnchor === 'none'"
         let isOffMeanwhile = try await page.evaluate(isOff) as? Bool
         XCTAssertEqual(isOffMeanwhile, true)
@@ -393,6 +397,26 @@ final class ReadingPositionTests: XCTestCase {
         XCTAssertEqual(isOnAgain, true)
         let after = try await page.evaluate("diagram().top") as? Double
         XCTAssertEqual(after ?? 0, before, accuracy: 1.5)
+    }
+
+    /// WebKit scrolls then, and the text that the reader saw is somewhere else in the window.
+    func testAWindowThatGetsTooHighForTheScrollPositionMovesNothingLater() async throws {
+        let page = try await openPage()
+        let old = Self.above + Self.diagram + "Read this.\n\n" + Self.text("Next", 1...20)
+        try await openDrawn(page, old, count: 1)
+        try await holdDiagrams(page)
+        try await page.evaluate("scrollTo(0, scrollY + place('Read this.') - 5); render(\(quoted("New.\n\n" + old)))")
+        try await page.wait(until: "held.length === 1", timeout: 60)
+        let position = try await page.evaluate("var y = scrollY; y") as? Int ?? 0
+        try page.webView.window?.setContentSize(NSSize(width: 900, height: 1100))
+        try await page.wait(until: "innerHeight === 1100")
+        try await waitForFrames(page)
+        let clamped = try await page.evaluate("scrollY") as? Int ?? 0
+        XCTAssertLessThan(clamped, position)
+        try await page.evaluate("held[0]()")
+        try await waitUntilDrawn(page, count: 1)
+        let last = try await page.evaluate("scrollY") as? Int
+        XCTAssertEqual(last, clamped)
     }
 
     /// Its source is so short that it is above the window until the diagram is drawn.
@@ -520,7 +544,7 @@ final class ReadingPositionTests: XCTestCase {
             document.documentElement.style.overflowAnchor = 'none';
             document.body.style.paddingTop = '432px';
             var before = place('Read this.');
-            render(\(quoted(Self.added + old + Self.added)));
+            render(\(quoted(Self.added + Self.text("Above", 1...30) + Self.same + Self.text("Above", 31...60) + "Read this.\n\n" + Self.below + Self.added)));
             """)
         let places = try await page.evaluate("[before, place('Read this.')]") as? [Double] ?? []
         XCTAssertEqual(places.first ?? 0, 395, accuracy: 1.5)
@@ -544,8 +568,8 @@ final class ReadingPositionTests: XCTestCase {
         }
     }
 
-    /// Mermaid draws outside the document and waits there for pictures in the diagram. Some only load if they are visible.
-    /// The width counts for some diagrams.
+    /// Mermaid draws outside the document and waits there for pictures in the diagram. The width counts for some diagrams.
+    /// The links in it cannot be seen, so the tab key should not lead to them.
     func testThePageDoesNotGetLongerWhileMermaidDraws() async throws {
         let page = try await openPage()
         let markdown = Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"<img alt='Picture'>\"] -->")
@@ -558,11 +582,10 @@ final class ReadingPositionTests: XCTestCase {
                 const content = document.getElementById('content'), height = document.documentElement.scrollHeight, seen = [];
                 const end = performance.now() + 60000;
                 while (!document.querySelector('#content .mermaid') && performance.now() < end) {
-                  const drawing = document.querySelector('body > div[id^="dmermaid-"]');
+                  const drawing = document.querySelector('body > .diagram-drawing');
                   for (const picture of drawing?.querySelectorAll('img') ?? []) {
-                    const { top, bottom } = picture.getBoundingClientRect();
                     seen.push(document.documentElement.scrollHeight - height, drawing.clientWidth - content.clientWidth,
-                              top >= 0 && bottom <= innerHeight && getComputedStyle(drawing).overflow === 'visible' ? 0 : 1);
+                              drawing.inert ? 0 : 1);
                     picture.dispatchEvent(new Event('load')); // Without an address it would never come.
                   }
                   await new Promise(go => setTimeout(go));
@@ -578,11 +601,16 @@ final class ReadingPositionTests: XCTestCase {
 
     func testAPictureThatOnlyLoadsWhenItIsVisibleDoesNotHoldUpADiagram() async throws {
         let page = try await openPage()
-        let picture = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'/%3E".replacingOccurrences(of: "'", with: "%27")
-        let old = Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"Text<br><img loading='lazy' src='\(picture)' width='32' height='32'>\"] -->")
-        try await openDrawn(page, old, count: 1)
-        let width = try await page.evaluate("document.querySelector('#content .mermaid img').naturalWidth") as? Int
-        XCTAssertEqual(width, 32)
+        let picture = "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2732%27 height=%2732%27/%3E"
+        for breaks in [1, 300] {
+            let label = "Text" + String(repeating: "<br>", count: breaks) + "<img loading='lazy' src='\(picture)' width='32' height='32'>"
+            try await openDrawn(page, Self.above + Self.diagram.replacingOccurrences(of: "B -->", with: "B[\"\(label)\"] -->"), count: 1)
+            let width = try await page.evaluate("document.querySelector('#content .mermaid img').naturalWidth") as? Int
+            XCTAssertEqual(width, 32)
+            let rest = try await page.evaluate("document.querySelectorAll('body > :not(#content)').length") as? Int
+            XCTAssertEqual(rest, 0)
+            try await page.evaluate("render('')")
+        }
     }
 
     /// The first save removes so much that the page is at its top, although it is only one point higher than the window.
