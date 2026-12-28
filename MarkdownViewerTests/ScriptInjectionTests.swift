@@ -68,13 +68,18 @@ final class ScriptInjectionTests: XCTestCase {
     }
 
     /// Also covers sources that WebKit refuses for other reasons today, such as local files.
-    func testPolicyListsOnlyTheHashesOfTheBundledScripts() async throws {
+    func testPolicyAllowsOnlyTheBundledScriptsAndResources() async throws {
         let page = try await PageHost.recordingBlocked()
         let policy = try await page.evaluate("document.querySelector('meta[http-equiv]').content") as? String
-        let directive = try XCTUnwrap(policy?.components(separatedBy: "; ").first { $0.hasPrefix("script-src ") })
-        let sources = directive.split(separator: " ").dropFirst()
+        let directives = try XCTUnwrap(policy).components(separatedBy: "; ")
+        let script = try XCTUnwrap(directives.first { $0.hasPrefix("script-src ") })
+        let sources = script.split(separator: " ").dropFirst()
         XCTAssertEqual(sources.count, 6)
         XCTAssertEqual(sources.filter { !$0.hasPrefix("'sha256-") }, [])
+        // AllowedContentTests covers what these may load.
+        let resources = ["style-src", "img-src", "font-src", "media-src"]
+        let others = directives.filter { $0 != script && !resources.contains($0.components(separatedBy: " ")[0]) }
+        XCTAssertEqual(others, ["default-src 'none'", "base-uri 'none'", "form-action 'none'"])
     }
 
     func testPageCannotEmbedPagesOrSendAnything() async throws {
