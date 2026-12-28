@@ -22,8 +22,9 @@ final class AllowedContentTests: XCTestCase {
     }
 
     func testFontInADiagramAppliesToItsLabels() async throws {
-        let fonts = CTFontManagerCopyAvailableFontURLs() as? [URL]
-        let font = try Data(contentsOf: XCTUnwrap(fonts?.first { $0.pathExtension == "ttf" }))
+        // Any font will do.
+        let files = CTFontManagerCopyAvailableFontURLs() as? [URL] ?? []
+        let font = try XCTUnwrap(files.lazy.filter { $0.pathExtension == "ttf" }.compactMap { try? Data(contentsOf: $0) }.first)
         let page = PageHost(markdown: """
         ```mermaid
         ---

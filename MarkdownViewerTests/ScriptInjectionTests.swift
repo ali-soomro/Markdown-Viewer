@@ -36,17 +36,6 @@ final class ScriptInjectionTests: XCTestCase {
         try await assertScriptBlocked("script-src-elem inline", on: page)
     }
 
-    /// The page must not hold a secret that lets other scripts run: styles in a document could read it.
-    func testScriptCannotBorrowThePermissionOfTheBundledScripts() async throws {
-        let page = try await PageHost.recordingBlocked()
-        try await page.evaluate("""
-        { const s = document.createElement('script'); s.textContent = 'window.__ran=1';
-          for (const a of document.querySelector('head script').attributes) s.setAttribute(a.name, a.value);
-          document.body.append(s); } 0
-        """)
-        try await assertScriptBlocked("script-src-elem inline", on: page)
-    }
-
     func testScriptFromElsewhereIsRefused() async throws {
         for (source, reported) in [("'http://127.0.0.1/x.js'", "http://127.0.0.1/x.js"),
                                    ("'https://127.0.0.1/x.js'", "https://127.0.0.1/x.js"),
@@ -68,7 +57,7 @@ final class ScriptInjectionTests: XCTestCase {
     /// load without the internet, or which WebKit refuses for other reasons, such as local scripts.
     func testPolicyIsExactlyAsIntended() async throws {
         let page = try await PageHost.recordingBlocked()
-        let policy = try await page.evaluate("document.querySelector('meta[http-equiv]').content") as? String
+        let policy = try await page.evaluate("document.head.querySelector('meta[http-equiv=Content-Security-Policy]').content") as? String
         var directives = try XCTUnwrap(policy).components(separatedBy: "; ")
         let script = directives.remove(at: try XCTUnwrap(directives.firstIndex { $0.hasPrefix("script-src ") }))
         let scripts = try await page.evaluate("Array.from(document.scripts, script => script.textContent)") as? [String]
@@ -85,8 +74,11 @@ final class ScriptInjectionTests: XCTestCase {
             "form-action 'none'",
         ])
         // The policy does not apply to scripts that come before it.
-        let first = try await page.evaluate("document.querySelector('meta[http-equiv], script').tagName") as? String
+        let first = try await page.evaluate("document.querySelector('meta[http-equiv=Content-Security-Policy], script').tagName") as? String
         XCTAssertEqual(first, "META")
+        // The page must not hold a secret that lets other scripts run: styles in a document could read it.
+        let attributes = try await page.evaluate("Array.from(document.scripts).flatMap(script => script.getAttributeNames())") as? [String]
+        XCTAssertEqual(attributes, [])
     }
 
     func testPageCannotEmbedPagesOrSendAnything() async throws {
