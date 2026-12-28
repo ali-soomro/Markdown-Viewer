@@ -34,22 +34,64 @@
   const findLinks = md.linkify.match.bind(md.linkify);
   md.linkify.match = text => findLinks(text).filter(link => link.schema.endsWith(':') || /^www\./i.test(link.text));
 
-  // Raw HTML stays off, so markdown-it shows comments as text. This hides everything from "<!--" to the next "-->" in
-  // the same paragraph, heading or table cell. It comes before addresses in angle brackets, which can look alike.
-  md.inline.ruler.before('autolink', 'comment', (state, silent) => {
-    // Only at the start or after a space: anywhere else, "<!--" can be part of a web address.
-    if (state.pos > 0 && !' \t\n'.includes(state.src[state.pos - 1])) return false;
-    // Looking for the end only once keeps text with many unfinished comments fast.
-    if (state.lastCommentEnd === undefined) state.lastCommentEnd = state.src.lastIndexOf('-->');
-    let end = state.pos;
-    while (state.src.startsWith('<!--', end) && state.lastCommentEnd >= end + 2) { // "<!-->" is a complete comment
-      end = state.src.indexOf('-->', end + 2) + 3;
+  // Footnotes are not supported, so "[^1]: Source" is shown as text. Markdown-it would make "[^1]" a link to "Source".
+  const linkDefinition = md.block.ruler.__rules__.find(rule => rule.name === 'reference').fn; // there is no public getter
+  md.block.ruler.at('reference', (state, startLine, endLine) => {
+    const links = state.env.references;
+    state.env.references = {};
+    const found = linkDefinition(state, startLine, endLine);
+    const [[label, link] = ['']] = Object.entries(state.env.references);
+    state.env.references = links;
+    const isFootnote = label.startsWith('^');
+    if (link && !isFootnote) (state.env.references ??= {})[label] ??= link; // the first definition of a label counts
+    if (isFootnote) {
+      state.push('paragraph_open', 'p', 1);
+      const text = state.push('inline', '', 0);
+      text.content = state.getLines(startLine, state.line, state.blkIndent, false).trim();
+      text.children = [];
+      state.push('paragraph_close', 'p', -1);
+      // Keeps it apart from the next text in a list without blank lines, which has no <p> tags.
+      state.push('html_block', '', 0).content = '\n';
     }
-    if (end === state.pos) return false;
-    if (!silent) state.push('html_inline', '', 0); // empty, but keeps the spaces on both sides from being a line break
-    state.pos = end;
-    return true;
+    return found;
   });
+
+  // Raw HTML stays off, so markdown-it shows comments as text. This removes them from the finished text, after links,
+  // emphasis and code were found, and so cannot change how anything else is read.
+  md.core.ruler.after('linkify', 'comments', state => {
+    for (const block of state.tokens) {
+      if (block.type === 'inline' && block.content.includes('<!--')) block.children = withoutComments(block.children, state.Token);
+    }
+  });
+
+  function withoutComments(tokens, Token) {
+    const kept = [];
+    const starts = []; // for each level of links and emphasis, where in `kept` a comment begins that has no end yet
+    for (const token of tokens) {
+      const level = token.level;
+      starts.length = Math.min(starts.length, level + 1); // a comment cannot end outside the link it began in
+      const last = kept[kept.length - 1];
+      const isAddress = last?.type === 'link_open' && last.info === 'auto'; // shows where the link goes, so keep it whole
+      if (token.type !== 'text' || isAddress) {
+        kept.push(token);
+        continue;
+      }
+      for (const part of token.content.split(/(<!--(?:-?>)?|-->)/)) { // "<!-->" and "<!--->" are complete comments
+        const isInComment = starts[level] !== undefined;
+        if (part.endsWith('-->') && (isInComment || part !== '-->')) {
+          if (isInComment) kept.length = starts[level];
+          starts.length = level;
+          continue;
+        }
+        if (part === '<!--' && !isInComment) starts[level] = kept.length;
+        const text = new Token('text', '', 0);
+        text.content = part;
+        text.level = level;
+        kept.push(text);
+      }
+    }
+    return kept;
+  }
 
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -66,6 +108,65 @@
     mermaidInitialized = true;
   }
 
+  // Two kinds of diagram send Mermaid into an endless loop, which freezes the page for good and which no timeout can
+  // interrupt. So change Mermaid's own data objects, which all diagrams of a type share, to refuse these diagrams.
+  async function refuseEndlessDiagrams() {
+    refuseEndlessGantt((await window.mermaid.mermaidAPI.getDiagramFromText('gantt')).db);
+    refuseEndlessChart((await window.mermaid.mermaidAPI.getDiagramFromText('xychart-beta')).db);
+  }
+
+  // A task gets a day longer for every excluded day in it, which never ends if no working day follows. Mermaid looks
+  // up each day in the list of included days, and if it is not there, up to three times in the list of excluded days:
+  // as a weekend, as a weekday and as a date. Both lists are new for each chart, so they can count the excluded days.
+  const MOST_EXCLUDED_DAYS = 40000; // in a row, over 100 years
+  function refuseEndlessGantt(gantt) {
+    const { getTasks, getIncludes, getExcludes } = gantt;
+    gantt.getTasks = () => {
+      const includes = getIncludes(), excludes = getExcludes();
+      let excludedDays = 0, lookups = 0;
+      includes.includes = function (day) {
+        const isIncluded = Array.prototype.includes.call(this, day);
+        // The days before this one were all excluded. This one is counted too, until a lookup shows that it is not.
+        if (excludedDays > MOST_EXCLUDED_DAYS) throw new Error('The days this chart excludes leave no working day for a task.');
+        excludedDays = isIncluded ? 0 : excludedDays + 1;
+        lookups = 0;
+        return isIncluded;
+      };
+      excludes.includes = function (day) {
+        const isExcluded = Array.prototype.includes.call(this, day);
+        if (++lookups === 3 && !isExcluded) excludedDays = 0;
+        return isExcluded;
+      };
+      try {
+        return getTasks();
+      } finally { // Mermaid uses the lists again to draw the excluded days, which always ends.
+        delete includes.includes;
+        delete excludes.includes;
+      }
+    };
+  }
+
+  // Mermaid spreads the values of a plot evenly over a numeric x-axis, which never ends if a step is too small to
+  // change the position. So go through the same steps first. Without an x-axis, the first plot sets the range.
+  function refuseEndlessChart(chart) {
+    const { clear, setXAxisRangeData, setXAxisBand, setLineData, setBarData } = chart;
+    let range = null; // empty for an x-axis with categories
+    const checked = setData => (title, values) => {
+      const [min, max] = range ??= [1, values.length];
+      const step = (max - min) / (values.length - 1);
+      for (let x = min; x <= max; x += step) {
+        if (x + step === x) throw new Error('The values of this chart cannot be spread over the range of its x-axis.');
+      }
+      setData(title, values);
+    };
+    chart.clear = () => { range = null; clear(); };
+    chart.setXAxisRangeData = (min, max) => { range = [min, max]; setXAxisRangeData(min, max); };
+    chart.setXAxisBand = categories => { range = []; setXAxisBand(categories); };
+    chart.setLineData = checked(setLineData);
+    chart.setBarData = checked(setBarData);
+  }
+
+  let endlessDiagramsRefused = null;
   async function renderMermaid(root) {
     if (!window.mermaid) return;
     if (!mermaidInitialized) ensureMermaid();
@@ -77,6 +178,7 @@
       const container = document.createElement('div');
       container.className = 'mermaid';
       try {
+        await (endlessDiagramsRefused ??= refuseEndlessDiagrams());
         const { svg } = await window.mermaid.render(id, src);
         container.innerHTML = svg;
       } catch (e) {
@@ -86,15 +188,38 @@
     }
   }
 
+  let pendingRestore = 0;
   function preserveScroll(fn) {
     const y = window.scrollY;
     const max = document.documentElement.scrollHeight - window.innerHeight;
     const ratio = max > 0 ? y / max : 0;
     fn();
-    requestAnimationFrame(() => {
+    cancelAnimationFrame(pendingRestore);
+    pendingRestore = requestAnimationFrame(() => {
       const newMax = document.documentElement.scrollHeight - window.innerHeight;
       window.scrollTo(0, Math.round(ratio * newMax));
     });
+  }
+
+  // The page has the address of the document's folder, so WebKit would follow a link such as "#setup" to that folder.
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]:not(.mermaid *)');
+    // While Mermaid draws, the diagram is outside the document.
+    if (!link || !document.getElementById('content').contains(link)) return;
+    event.preventDefault();
+    scrollToHeading(md.utils.lib.mdurl.decode(link.getAttribute('href').slice(1)));
+  });
+
+  // Looks only at the document's own headings, because the element around them and the parts of diagrams have ids too.
+  function scrollToHeading(id) {
+    const el = document.getElementById('content');
+    const headings = el.querySelectorAll(':is(h1, h2, h3, h4, h5, h6):not(.mermaid *)');
+    // A heading without letters or digits has an empty id, but "#" always means the top.
+    const heading = Array.from(headings).find(h => h.id !== '' && h.id === id);
+    const isTop = id === '' || id.toLowerCase() === 'top';
+    if (!heading && !isTop) return;
+    cancelAnimationFrame(pendingRestore);
+    if (heading) heading.scrollIntoView(); else window.scrollTo(0, 0);
   }
 
   window.render = function (markdown) {

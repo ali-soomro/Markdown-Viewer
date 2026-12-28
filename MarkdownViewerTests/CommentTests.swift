@@ -8,7 +8,7 @@ final class CommentTests: XCTestCase {
             # Title <!-- omit in toc -->
 
             Before <!-- one --> between <!-- two
-            lines --> after <!--> and <!-- a -- b ---> <!--note@example.com> -->
+            lines --> after<!--> and <!-- a -- b ---> <!-- *all* `kinds` [of](text) <!-- -->
 
             <!-- alone --><!-- next -->
 
@@ -39,30 +39,15 @@ final class CommentTests: XCTestCase {
         XCTAssertEqual(html, "one \ntwo")
     }
 
-    /// Without a space before it, "<!--" can be part of a web address.
-    func testOnlyACommentAfterASpaceIsHidden() async throws {
-        for (markdown, expected) in [("http://a.com/(<!--b-->) <!-- c -->", #"<a href="http://a.com/(%3C!--b--%3E)">http://a.com/(&lt;!--b--&gt;)</a>"#),
-                                     ("http://a.com/(<!-- b -->)", #"<a href="http://a.com/">http://a.com/</a>(&lt;!-- b --&gt;)"#),
-                                     ("a<!-- b -->", "a&lt;!-- b --&gt;")] {
-            let html = try await paragraph(markdown)
+    /// Comments are removed from the finished text, so they change nothing else.
+    func testLinksAndImagesAreReadAsBefore() async throws {
+        for (markdown, expected) in [("http://a.com/(<!--b-->)<!-- c -->", #"<a href="http://a.com/(%3C!--b--%3E)">http://a.com/(<!--b-->)</a>"#),
+                                     ("[a <!-- b](c.md) d -->", #"<a href="c.md">a <!-- b</a> d -->"#),
+                                     ("![a <!-- b](c.png) d --> e", #"<img src="c.png" alt="a <!-- b"> d --> e"#),
+                                     ("*a <!-- b* <!-- c --> d", "<em>a <!-- b</em>  d")] {
+            let html = try await paragraph(markdown)?.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
             XCTAssertEqual(html, expected, markdown)
         }
-    }
-
-    /// Counts the searches, because a slow computer must not fail the test.
-    func testManyUnfinishedCommentsAreSearchedOnce() async throws {
-        let page = PageHost(markdown: "ready")
-        try await page.wait(until: "document.querySelector('#content p')")
-        let searches = try await page.evaluate("""
-            { let searches = 0;
-              for (const name of ['indexOf', 'lastIndexOf']) {
-                const original = String.prototype[name];
-                String.prototype[name] = function (text, ...rest) { if (text === '-->') searches++; return original.call(this, text, ...rest); };
-              }
-              window.render('Text <!-- '.repeat(500));
-              searches; }
-            """) as? Int
-        XCTAssertEqual(searches, 1)
     }
 
     private func paragraph(_ markdown: String) async throws -> String? {
