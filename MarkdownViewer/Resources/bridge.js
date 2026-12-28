@@ -186,21 +186,74 @@
         document.querySelectorAll('body > #d' + id + ', body > svg, body > #cy').forEach(element => element.remove());
         container.innerHTML = '<pre class="mermaid-error">Mermaid error: ' + escapeHtml(String(e && e.message || e)) + '</pre>';
       }
+      if (!block.isConnected) return; // the document was rendered again, and "reading" belongs to the new one
+      if (reading?.y !== window.scrollY) reading = null; // the reader has scrolled
+      if (reading?.block === block) reading.block = container;
       block.replaceWith(container);
+      if (reading) scrollToReading();
     }
+    reading = null;
   }
 
-  let pendingRestore = 0;
+  let blockHTML = []; // the HTML of each block, before diagrams are drawn
+  // Until all diagrams are drawn: the block that stays, its distance from the top of the window, and the scroll position.
+  let reading = null;
+
+  // Lists and tables can be long, so each item and each row is a block. Labels in diagrams can have them too.
+  function currentBlocks() {
+    const el = document.getElementById('content');
+    return Array.from(el.querySelectorAll(':scope > :not(ul, ol, table), :is(li, tr):not(.mermaid *)'));
+  }
+
+  // The first visible block that is also in the new document stays where it is. Without one, or at the top of the page,
+  // the share of the page above the window stays the same.
   function preserveScroll(fn) {
     const y = window.scrollY;
     const max = document.documentElement.scrollHeight - window.innerHeight;
     const ratio = max > 0 ? y / max : 0;
+    const oldBlocks = currentBlocks(), oldHTML = blockHTML;
+    const visible = oldBlocks.map((block, index) => ({ index, rect: block.getBoundingClientRect() }))
+      .filter(({ rect }) => y > 0 && rect.bottom >= 1 && rect.top <= window.innerHeight - 1);
+    // The short source of a diagram can leave the block above the window.
+    if (reading?.y === y && reading.top < 0) {
+      visible.unshift({ index: oldBlocks.indexOf(reading.block), rect: { top: reading.top } });
+    }
     fn();
-    cancelAnimationFrame(pendingRestore);
-    pendingRestore = requestAnimationFrame(() => {
-      const newMax = document.documentElement.scrollHeight - window.innerHeight;
-      window.scrollTo(0, Math.round(ratio * newMax));
-    });
+    const newBlocks = currentBlocks();
+    // The number in the id of a repeated heading changes with the headings above it.
+    blockHTML = newBlocks.map(block => block.outerHTML.replace(/(<h[1-6]) id="[^"]*"/g, '$1'));
+    const newIndex = blockFinder(oldHTML, blockHTML);
+    const kept = visible.find(({ index }) => newIndex(index) >= 0);
+    reading = kept ? { block: newBlocks[newIndex(kept.index)], top: kept.rect.top } : null;
+    if (reading) scrollToReading();
+    else window.scrollTo(0, Math.round(ratio * (document.documentElement.scrollHeight - window.innerHeight)));
+  }
+
+  // Finds the new index of an old block. The end of the document comes first, because all text after a block that is
+  // unchanged from there on is the same too. Between two changes, only text that occurs once can be recognized.
+  function blockFinder(old, now) {
+    const shorter = Math.min(old.length, now.length);
+    let start = 0, end = 0;
+    while (start < shorter && old[start] === now[start]) start++;
+    while (end < shorter && old[old.length - 1 - end] === now[now.length - 1 - end]) end++;
+    const oldPlaces = placesOfUnique(old), newPlaces = placesOfUnique(now);
+    return index => {
+      if (index >= old.length - end) return index + now.length - old.length;
+      if (index < start) return index;
+      return oldPlaces.get(old[index]) >= 0 ? newPlaces.get(old[index]) ?? -1 : -1;
+    };
+  }
+
+  function placesOfUnique(list) {
+    const places = new Map();
+    list.forEach((block, index) => places.set(block, places.has(block) ? -1 : index));
+    return places;
+  }
+
+  function scrollToReading() {
+    const top = window.scrollY + reading.block.getBoundingClientRect().top;
+    window.scrollTo(window.scrollX, Math.round(top - reading.top));
+    reading.y = window.scrollY;
   }
 
   // The page has the address of the document's folder, so WebKit would follow a link such as "#setup" to that folder.
@@ -220,7 +273,7 @@
     const heading = Array.from(headings).find(h => h.id !== '' && h.id === id);
     const isTop = id === '' || id.toLowerCase() === 'top';
     if (!heading && !isTop) return;
-    cancelAnimationFrame(pendingRestore);
+    reading = null;
     if (heading) heading.scrollIntoView(); else window.scrollTo(0, 0);
   }
 

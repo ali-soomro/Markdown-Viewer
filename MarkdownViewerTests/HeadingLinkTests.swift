@@ -97,11 +97,11 @@ final class HeadingLinkTests: XCTestCase {
 
     func testReloadKeepsThePositionWithoutAJump() async throws {
         let page = try await openPage("[Go](#missing)\n\n\(filler)")
-        // Twice as long after the reload, so the same relative position is further down.
+        // All text is new and twice as long after the reload, so the same relative position is further down.
         try await page.evaluate("""
             const bottom = () => document.documentElement.scrollHeight - innerHeight;
             scrollTo(0, bottom() / 2);
-            render(__lastMarkdown + '\\n\\n' + __lastMarkdown);
+            render((__lastMarkdown + '\\n\\n' + __lastMarkdown).replaceAll('Some', 'Other'));
             document.querySelector('a').click();
             """)
         try await waitForFrames(page)
@@ -124,7 +124,7 @@ final class HeadingLinkTests: XCTestCase {
         return page
     }
 
-    /// Scroll positions are restored in the next frame.
+    /// Lets the page finish what it does in the next frame.
     private func waitForFrames(_ page: PageHost) async throws {
         try await page.evaluate("var framesDone = false; requestAnimationFrame(() => requestAnimationFrame(() => { framesDone = true; }));")
         try await page.wait(until: "framesDone", timeout: 60)

@@ -1,0 +1,281 @@
+import XCTest
+
+/// After a reload, the text at the top of the window stays where it was on the screen.
+@MainActor
+final class ReadingPositionTests: XCTestCase {
+    private static func text(_ name: String, _ numbers: ClosedRange<Int>) -> String {
+        numbers.map { "\(name) \($0).\n\n" }.joined()
+    }
+
+    private static let above = text("Above", 1...60), below = text("Below", 1...60)
+    private static let added = text("Added", 1...25)
+    private static let same = String(repeating: "Same.\n\n", count: 25)
+    private static let diagram = "```mermaid\nflowchart TD\n  A[\"<ul><li>One</li><li>Two</li></ul>\"] --> B --> C --> D --> E --> F\n```\n\n"
+
+    func testTheTextAtTheTopStays() async throws {
+        let (above, below, added, same) = (Self.above, Self.below, Self.added, Self.same)
+        let read = "Read this.\n\n"
+        let repeated = same + read + same + read + same
+        let fixed = "## Fixed\n\nA bug.\n\n> ## Quoted\n\n"
+        let cases = [
+            ("added above", above + read + below, added + above + read + below),
+            ("removed above", added + above + read + below, above + read + below),
+            ("added directly above", above + read + below, above + added + read + below),
+            ("added directly below", above + read + below, above + read + added + below),
+            ("added at the end", above + read + below, above + read + below + added),
+            ("removed below", above + read + below + added, above + read + below),
+            ("added above and below", above + read + below, added + above + read + below + added),
+            ("added above repeated text", repeated, added + repeated),
+            ("added below repeated text", repeated, repeated + added),
+            ("same text added above", same + read + same, same + same + read + same),
+            ("same text added below", same + read + same, same + read + same + same),
+            ("same headings added above", repeated + fixed, fixed + repeated + fixed),
+        ]
+        let page = try await openPage()
+        for (name, old, new) in cases {
+            let moved = try await reload(page, from: old, to: new, reading: "Read this.", at: -5)
+            XCTAssertLessThan(moved, 1.5, name)
+        }
+    }
+
+    /// They can be much longer than the window, so their items and rows count and not the whole list or table.
+    func testItemsAndRowsStay() async throws {
+        func lines(_ line: (Int) -> String, _ numbers: ClosedRange<Int>) -> String { numbers.map { line($0) + "\n" }.joined() }
+        let kinds: [(String, String, (Int) -> String)] = [
+            ("list", "", { "- Item \($0)" }),
+            ("numbers", "", { "1. Item \($0)" }),
+            ("nested", "- Parent\n", { "  - Item \($0)" }),
+            ("table", "| Name |\n| --- |\n", { "| Item \($0) |" }),
+        ]
+        let page = try await openPage()
+        for (name, start, line) in kinds {
+            let old = Self.above + start + lines(line, 1...60) + "\nEnd.\n\n" + Self.below
+            let longer = Self.above + start + lines(line, 101...110) + lines(line, 1...60) + lines(line, 201...220) + "\nEnd.\n\n" + Self.below
+            for number in [30, 55] { // in the middle, and with the end in the window
+                let moved = try await reload(page, from: old, to: longer, reading: "Item \(number)", at: 0)
+                XCTAssertLessThan(moved, 1.5, "\(name) \(number)")
+            }
+        }
+    }
+
+    /// The first block in the window is edited or removed, so the next one stays.
+    func testTheNextTextStaysIfTheFirstIsGone() async throws {
+        let page = try await openPage()
+        for (name, new) in [("edited", "```\nOne\nTwo\nThree\nFour\n```\n\n"), ("removed", "")] {
+            let moved = try await reload(page, from: Self.above + "```\nOne\nTwo\n```\n\n" + "Read this.\n\n" + Self.below,
+                                         to: Self.above + new + "Read this.\n\n" + Self.below, reading: "Read this.", at: 40)
+            XCTAssertLessThan(moved, 1.5, name)
+        }
+    }
+
+    /// The first block in the window occurs several times, and the next one shows which copy it is.
+    func testTheRightCopyStays() async throws {
+        let page = try await openPage()
+        let old = "Same.\n\n" + Self.above + "Same.\n\nRead this.\n\n" + Self.below
+        for (name, new) in [
+            ("copy added above", "Same.\n\n" + Self.above + "Same.\n\nNew.\n\nSame.\n\nRead this.\n\n" + Self.below),
+            ("between two changes", Self.added + "Same.\n\n" + Self.above + "Same.\n\nNew.\n\nRead this.\n\n" + Self.below + Self.added),
+            ("copy removed between two changes", Self.added + "Same.\n\n" + Self.above + "Read this.\n\n" + Self.below + Self.added),
+        ] {
+            let moved = try await reload(page, from: old, to: new, reading: "Read this.", at: 30)
+            XCTAssertLessThan(moved, 1.5, name)
+        }
+    }
+
+    func testTheShareOfThePageStaysIfAllVisibleTextIsGone() async throws {
+        let page = try await openPage()
+        let kept = try await page.evaluate("""
+            render(\(quoted(Self.above + Self.below)));
+            scrollTo(0, bottom() / 2);
+            render(\(quoted(Self.text("Other", 1...240))));
+            var kept = Math.abs(scrollY - bottom() / 2) < 3;
+            scrollTo(0, 100);
+            kept
+            """)
+        XCTAssertEqual(kept as? Bool, true)
+        try await waitForFrames(page)
+        let position = try await page.evaluate("scrollY")
+        XCTAssertEqual(position as? Int, 100, "Scrolling right after the reload should not be undone")
+    }
+
+    func testTextAddedAtTheEndDoesNotMoveTheEnd() async throws {
+        let page = try await openPage()
+        let state = try await page.evaluate("""
+            render(\(quoted(Self.above)));
+            scrollTo(0, bottom());
+            var before = [scrollY, bottom()];
+            render(\(quoted(Self.above + Self.added)));
+            [...before, scrollY]
+            """) as? [Int] ?? []
+        XCTAssertGreaterThan(state.first ?? 0, 0)
+        XCTAssertEqual(Set(state).count, 1, "\(state)")
+        try await waitForFrames(page)
+        let position = try await page.evaluate("scrollY")
+        XCTAssertEqual(position as? Int, state.first)
+    }
+
+    func testTheTopOfThePageStays() async throws {
+        let page = try await openPage()
+        try await page.evaluate("render(\(quoted(Self.above))); scrollTo(0, 0); render(\(quoted(Self.added + Self.above)))")
+        try await waitForFrames(page)
+        let position = try await page.evaluate("scrollY")
+        XCTAssertEqual(position as? Int, 0)
+    }
+
+    /// Diagrams are drawn again after each reload, and until then their short source is shown.
+    func testDiagramsDoNotMoveTheText() async throws {
+        let page = try await openPage()
+        let read = "Read this.\n\n"
+        let old = Self.diagram + Self.above + Self.diagram + Self.diagram + read + Self.below
+        try await openDrawn(page, old, count: 3)
+        let labels = try await page.evaluate("document.querySelectorAll('#content .mermaid li').length") as? Int
+        XCTAssertEqual(labels, 6, "Items in diagrams are not blocks of the document")
+        try await page.evaluate("""
+            document.body.style.minWidth = '3000px';
+            scrollTo(50, scrollY + place('Read this.') - 5);
+            var end = Array.from(document.querySelectorAll('#content .mermaid')).pop().getBoundingClientRect().bottom;
+            render(\(quoted(Self.added + old)));
+            """)
+        try await waitUntilDrawn(page, count: 3)
+        let state = try await page.evaluate("[place('Read this.'), scrollX, end]") as? [Double] ?? []
+        XCTAssertEqual(state.first ?? 0, 5, accuracy: 1.5)
+        XCTAssertEqual(state.dropFirst().first, 50, "The sideways position should stay too")
+        XCTAssertLessThan(state.last ?? 0, 1, "All diagrams should be above the window")
+    }
+
+    /// Its source is so short that it is above the window until the diagram is drawn.
+    func testADiagramAtTheTopStays() async throws {
+        let page = try await openPage()
+        let old = Self.above + Self.diagram + Self.below
+        for reloads in 1...2 {
+            try await openDrawn(page, old, count: 1)
+            let before = try await page.evaluate("""
+                var diagram = () => document.querySelector('#content .mermaid').getBoundingClientRect();
+                scrollTo(0, scrollY + diagram().bottom - 100);
+                var before = diagram().top;
+                for (let i = 0; i < \(reloads); i++) render('Added ' + i + '\\n\\n' + \(quoted(Self.added + old)));
+                before
+                """) as? Double ?? 0
+            XCTAssertLessThan(before, -200, "The source should be shorter than the hidden part of the diagram")
+            try await waitUntilDrawn(page, count: 1)
+            let after = try await page.evaluate("diagram().top") as? Double
+            XCTAssertEqual(after ?? 0, before, accuracy: 1.5, "\(reloads) reloads")
+        }
+    }
+
+    /// The page is so short without the diagram that the window shows all of it.
+    func testADiagramInAShortDocumentStays() async throws {
+        let page = try await openPage()
+        let old = Self.diagram + "[Top](#)\n\n"
+        for (name, script, expected) in [("reload", "", 50), ("two reloads", "render(__lastMarkdown + 'More.');", 50),
+                                         ("jump", "document.querySelector('#content a').click();", 0)] {
+            try await openDrawn(page, old, count: 1)
+            let state = try await page.evaluate("""
+                scrollTo(0, 50);
+                var before = scrollY;
+                render(\(quoted(old + "Added.\n\n")));
+                \(script)
+                [before, scrollY]
+                """)
+            XCTAssertEqual(state as? [Int], [50, 0], name)
+            try await waitUntilDrawn(page, count: 1)
+            let position = try await page.evaluate("scrollY")
+            XCTAssertEqual(position as? Int, expected, name)
+        }
+    }
+
+    /// The second save adds text between two visible paragraphs while a diagram further down is drawn.
+    func testTheFirstTextStaysWhileADiagramIsDrawn() async throws {
+        let page = try await openPage()
+        func document(_ first: String) -> String { Self.above + first + "Next.\n\n" + Self.below + Self.diagram }
+        try await openDrawn(page, document("Old.\n\n"), count: 1)
+        try await page.evaluate("""
+            scrollTo(0, scrollY + place('Old.') - 5);
+            render(\(quoted(document("Read this.\n\n"))));
+            render(\(quoted(document("Read this.\n\n" + Self.added))));
+            """)
+        try await waitUntilDrawn(page, count: 1)
+        let top = try await page.evaluate("place('Read this.')") as? Double
+        XCTAssertEqual(top ?? 0, 5, accuracy: 1.5)
+    }
+
+    /// The layout changes without scrolling, as in a window of another width.
+    func testEachReloadStartsFromWhatIsVisible() async throws {
+        let page = try await openPage()
+        let old = Self.above + "Read this.\n\n" + Self.below
+        let moved = try await reload(page, from: old, to: old + Self.added, reading: "Read this.", at: -5)
+        XCTAssertLessThan(moved, 1.5)
+        try await page.evaluate("""
+            document.documentElement.style.overflowAnchor = 'none';
+            document.body.style.paddingTop = '432px';
+            var before = place('Read this.');
+            render(\(quoted(Self.added + old + Self.added)));
+            """)
+        let places = try await page.evaluate("[before, place('Read this.')]") as? [Double] ?? []
+        XCTAssertEqual(places.first ?? 0, 395, accuracy: 1.5)
+        XCTAssertEqual(places.last ?? 0, 395, accuracy: 1.5)
+    }
+
+    func testDiagramsDoNotUndoScrolling() async throws {
+        let page = try await openPage()
+        let old = Self.above + "Read this.\n\n" + Self.below + Self.diagram
+        try await openDrawn(page, old, count: 1)
+        try await page.evaluate("""
+            scrollTo(0, scrollY + place('Read this.'));
+            render(\(quoted(Self.added + old)));
+            scrollTo(0, scrollY + place('Read this.') + 300);
+            """)
+        try await waitUntilDrawn(page, count: 1)
+        let top = try await page.evaluate("place('Read this.')") as? Double
+        XCTAssertEqual(top ?? 0, -300, accuracy: 1.5)
+    }
+
+    private func openDrawn(_ page: PageHost, _ markdown: String, count: Int) async throws {
+        try await page.evaluate("render(\(quoted(markdown)))")
+        try await waitUntilDrawn(page, count: count)
+    }
+
+    private func waitUntilDrawn(_ page: PageHost, count: Int) async throws {
+        try await page.wait(until: "document.querySelectorAll('#content .mermaid svg').length === \(count)", timeout: 60)
+        try await waitForFrames(page)
+    }
+
+    private func quoted(_ text: String) -> String {
+        String(decoding: try! JSONEncoder().encode(text), as: UTF8.self)
+    }
+
+    /// Returns how far the paragraph has moved on the screen.
+    private func reload(_ page: PageHost, from old: String, to new: String, reading paragraph: String, at top: Int) async throws -> Double {
+        try await page.evaluate("render(\(quoted(old)))")
+        try await waitForFrames(page)
+        try await page.evaluate("""
+            scrollTo(0, scrollY + place(\(quoted(paragraph))) - \(top));
+            var before = place(\(quoted(paragraph)));
+            render(\(quoted(new)));
+            var after = place(\(quoted(paragraph)));
+            """)
+        try await waitForFrames(page)
+        let places = try await page.evaluate("[before, after, place(\(quoted(paragraph)))]") as? [Double] ?? []
+        guard places.count == 3 else { return .infinity }
+        XCTAssertEqual(places[0], Double(top), accuracy: 1.5, "The test should start at that place")
+        return max(abs(places[1] - Double(top)), abs(places[2] - Double(top)))
+    }
+
+    private func openPage() async throws -> PageHost {
+        let page = PageHost(markdown: "Start")
+        try await page.wait(until: "document.querySelector('#content p')", timeout: 60)
+        // The document is rendered once more when the page has finished loading.
+        for _ in 0..<3000 where try page.webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await page.evaluate("""
+            var bottom = () => document.documentElement.scrollHeight - innerHeight;
+            var place = text => Array.from(document.querySelectorAll('#content :is(p, li, td)')).findLast(block => block.textContent === text).getBoundingClientRect().top;
+            """)
+        try await waitForFrames(page)
+        return page
+    }
+
+    private func waitForFrames(_ page: PageHost) async throws {
+        try await page.evaluate("var framesDone = false; requestAnimationFrame(() => requestAnimationFrame(() => { framesDone = true; }));")
+        try await page.wait(until: "framesDone", timeout: 60)
+    }
+}
