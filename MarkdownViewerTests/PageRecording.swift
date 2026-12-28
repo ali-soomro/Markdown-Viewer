@@ -79,7 +79,7 @@ final class RecordingCoordinator: WebView.Coordinator {
     private(set) var renders = 0
     /// How many decisions were made before the template had finished loading.
     private(set) var decisionsBeforeFinish: Int?
-    /// An address that is loaded just before the template.
+    /// An address that is loaded before the template, which has to wait until the app was asked about this one.
     var competitor: URL?
     /// The address of a frame that is there before anything else in the page.
     var firstFrame: String?
@@ -88,17 +88,22 @@ final class RecordingCoordinator: WebView.Coordinator {
 
     /// The document that the page shows from the moment it has finished loading.
     var lastMarkdown: String?
-    /// What can be dropped on the page before it loads anything.
-    private(set) var firstDraggedTypes: [NSPasteboard.PasteboardType]?
 
     override weak var webView: WKWebView? {
         didSet {
-            firstDraggedTypes = webView?.registeredDraggedTypes
-            if let competitor { webView?.load(URLRequest(url: competitor)) }
             guard let firstFrame else { return }
             let source = "{ const f = document.createElement('iframe'); f.src = '\(firstFrame)'; document.documentElement.append(f); }"
             webView?.configuration.userContentController.addUserScript(
                 WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+    }
+
+    override func loadTemplate(for folder: URL) {
+        guard let competitor else { return super.loadTemplate(for: folder) }
+        webView?.load(URLRequest(url: competitor))
+        Task {
+            for _ in 0..<1500 where decisions.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
+            super.loadTemplate(for: folder)
         }
     }
 

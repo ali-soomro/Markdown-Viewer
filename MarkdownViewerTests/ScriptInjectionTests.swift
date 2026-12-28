@@ -185,19 +185,32 @@ final class ScriptInjectionTests: XCTestCase {
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'")
     }
 
-    /// WebKit would load a web address that is dropped on the page, maybe even before the template.
+    /// WebKit would load a web address that is dropped on the page, maybe even before the template, and put text into fields.
     func testNothingCanBeDroppedOnThePage() async throws {
-        let coordinator = RecordingCoordinator()
-        let page = PageHost(WebView(markdown: "text", baseDirectory: nil, newCoordinator: { coordinator }))
-        try await page.wait(until: "document.querySelector('#content p')")
-        XCTAssertEqual(coordinator.firstDraggedTypes, [])
-        try await page.settle()
-        XCTAssertEqual(try page.webView.registeredDraggedTypes, [])
+        let page = try await PageHost.loaded(markdown: "text")
+        try await page.evaluate("""
+        document.getElementById('content').innerHTML = '<textarea style="position: fixed; inset: 0"></textarea>'; 0
+        """)
+        let webView = try page.webView
+        for (type, text) in [(NSPasteboard.PasteboardType.string, "dropped"), (.URL, "http://127.0.0.1/")] {
+            let drag = Drag(of: text, as: type, over: webView)
+            XCTAssertEqual(webView.draggingEntered(drag), [])
+            XCTAssertEqual(webView.draggingUpdated(drag), [])
+            XCTAssertFalse(webView.prepareForDragOperation(drag))
+            XCTAssertFalse(webView.performDragOperation(drag))
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let value = try await page.evaluate("document.querySelector('textarea').value") as? String
+            XCTAssertEqual(value, "")
+        }
+    }
+
+    func testEachPageHasItsOwnMark() {
+        XCTAssertNotEqual(WebView.Coordinator().templateMark, WebView.Coordinator().templateMark)
     }
 
     func testALoadBeforeTheTemplateIsRefused() async throws {
         let folder = URL(fileURLWithPath: "/tmp", isDirectory: true)
-        for competitor in [URL(string: "http://127.0.0.1/"), folder] {
+        for competitor in [URL(string: "http://127.0.0.1/"), folder, URL(string: "file:///tmp/?another-mark")] {
             let coordinator = RecordingCoordinator()
             coordinator.competitor = competitor
             let page = PageHost(WebView(markdown: "start", baseDirectory: folder, newCoordinator: { coordinator }))
@@ -319,4 +332,35 @@ final class ScriptInjectionTests: XCTestCase {
         let ran = try await page.evaluate("Boolean(window.__ran)") as? Bool
         XCTAssertEqual(ran, false, "Script from the document ran in the page", line: line)
     }
+}
+
+/// Something that is dragged over the middle of a view.
+private final class Drag: NSObject, NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    let draggingDestinationWindow: NSWindow?
+    let draggingLocation: NSPoint
+    let draggingSourceOperationMask: NSDragOperation = .every
+    let draggedImageLocation = NSPoint.zero
+    let draggedImage: NSImage? = nil
+    let draggingSource: Any? = nil
+    let draggingSequenceNumber = 1
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let springLoadingHighlight = NSSpringLoadingHighlight.none
+
+    init(of text: String, as type: NSPasteboard.PasteboardType, over view: NSView) {
+        draggingPasteboard.declareTypes([type], owner: nil)
+        draggingPasteboard.setString(text, forType: type)
+        draggingDestinationWindow = view.window
+        draggingLocation = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+    }
+
+    deinit { draggingPasteboard.releaseGlobally() }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }

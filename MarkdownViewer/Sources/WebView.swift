@@ -24,14 +24,10 @@ struct WebView: NSViewRepresentable, Equatable {
 
         let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
-        webView.unregisterDraggedTypes() // WebKit would load a web address that is dropped here, maybe even before the template.
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
 
-        // Paths in the document start at its folder. The mark after it does not change that.
-        let folder = baseDirectory ?? Bundle.main.bundleURL
-        let address = URL(string: folder.absoluteString + "?" + context.coordinator.templateMark)
-        context.coordinator.templateNavigation = webView.loadHTMLString(Self.renderedTemplate, baseURL: address)
+        context.coordinator.loadTemplate(for: baseDirectory ?? Bundle.main.bundleURL)
         return webView
     }
 
@@ -103,6 +99,12 @@ struct WebView: NSViewRepresentable, Equatable {
         let templateMark = UUID().uuidString
         private var templateLoadAllowed = false
 
+        /// Paths in the document start at its folder. The mark after it does not change that.
+        func loadTemplate(for folder: URL) {
+            let address = URL(string: folder.absoluteString + "?" + templateMark)
+            templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: address)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard navigation === templateNavigation else { return }
             bridgeReady = true
@@ -152,6 +154,12 @@ struct WebView: NSViewRepresentable, Equatable {
 }
 
 private final class PageView: WKWebView {
+    // WebKit would load a web address that is dropped here, maybe even before the template, and put text into fields.
+    override func draggingEntered(_ drag: NSDraggingInfo) -> NSDragOperation { [] }
+    override func draggingUpdated(_ drag: NSDraggingInfo) -> NSDragOperation { [] }
+    override func prepareForDragOperation(_ drag: NSDraggingInfo) -> Bool { false }
+    override func performDragOperation(_ drag: NSDraggingInfo) -> Bool { false }
+
     /// The page can only be loaded once, so do not offer to reload it.
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
