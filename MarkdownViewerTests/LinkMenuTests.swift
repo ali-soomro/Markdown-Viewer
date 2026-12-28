@@ -14,6 +14,7 @@ final class LinkMenuTests: XCTestCase {
         let link = try await page.evaluate("(r => [r.left + 5, r.top + 5])(document.querySelector('#content a').getBoundingClientRect())")
         let click = try rightClick(at: XCTUnwrap(link as? [Double]), in: page)
         let menu = MenuReader(click, choosing: "WKMenuItemIdentifierOpenLink")
+        defer { withExtendedLifetime(menu) {} } // WebKit does not keep it.
         try page.webView.uiDelegate = menu
         try page.webView.rightMouseDown(with: click)
         try await navigations.assertRefused(address, on: page)
@@ -27,6 +28,7 @@ final class LinkMenuTests: XCTestCase {
         try await page.settle()
         let click = try rightClick(at: [450, 600], in: page) // far below the text
         let menu = MenuReader(click)
+        defer { withExtendedLifetime(menu) {} } // WebKit does not keep it.
         try page.webView.uiDelegate = menu
         try page.webView.rightMouseDown(with: click)
         for _ in 0..<250 where menu.visible == nil { try await Task.sleep(nanoseconds: 20_000_000) }

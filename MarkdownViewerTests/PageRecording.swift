@@ -81,6 +81,8 @@ final class RecordingCoordinator: WebView.Coordinator {
     private(set) var decisionsBeforeFinish: Int?
     /// An address that is loaded before the template, which has to wait until the app was asked about this one.
     var competitor: URL?
+    /// What the coordinator says if it is asked about the template once more, right after it has allowed it.
+    private(set) var policyForARepeat: WKNavigationActionPolicy?
     /// The address of a frame that is there before anything else in the page.
     var firstFrame: String?
     /// The decision about that frame, which it only gets from `answerFirstFrame`. Until then, the page cannot finish loading.
@@ -115,6 +117,9 @@ final class RecordingCoordinator: WebView.Coordinator {
     override func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         super.webView(webView, decidePolicyFor: navigationAction) { policy in
             self.decisions.append((navigationAction.request.url, policy))
+            if policy == .allow, self.policyForARepeat == nil {
+                super.webView(webView, decidePolicyFor: navigationAction) { self.policyForARepeat = $0 }
+            }
             if navigationAction.request.url?.absoluteString == self.firstFrame {
                 self.answerForFirstFrame = { decisionHandler(policy) }
             } else {

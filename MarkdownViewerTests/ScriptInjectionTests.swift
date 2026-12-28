@@ -208,25 +208,40 @@ final class ScriptInjectionTests: XCTestCase {
         XCTAssertNotEqual(WebView.Coordinator().templateMark, WebView.Coordinator().templateMark)
     }
 
+    /// Even if it has the mark of the template, which nothing outside the app can know.
     func testALoadBeforeTheTemplateIsRefused() async throws {
-        let folder = URL(fileURLWithPath: "/tmp", isDirectory: true)
-        for competitor in [URL(string: "http://127.0.0.1/"), folder, URL(string: "file:///tmp/?another-mark")] {
+        for address in ["http://127.0.0.1/", "file:///tmp/", "file:///tmp/?another-mark", "http://127.0.0.1/?MARK", "file:///usr/?MARK", "file:///tmp/?MARK"] {
             let coordinator = RecordingCoordinator()
-            coordinator.competitor = competitor
-            let page = PageHost(WebView(markdown: "start", baseDirectory: folder, newCoordinator: { coordinator }))
-            try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 30)
-            XCTAssertEqual(coordinator.decisions.first?.url, competitor, "The other load came too late, so this proves nothing")
-            XCTAssertEqual(coordinator.decisions.map(\.policy), [.cancel, .allow])
+            coordinator.competitor = URL(string: address.replacingOccurrences(of: "MARK", with: coordinator.templateMark))
+            let page = PageHost(WebView(markdown: "start", baseDirectory: URL(fileURLWithPath: "/tmp", isDirectory: true), newCoordinator: { coordinator }))
+            try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 60)
+            XCTAssertEqual(coordinator.decisions.first?.url, coordinator.competitor)
+            XCTAssertEqual(coordinator.decisions.map(\.policy), [.cancel, .allow], address)
+            XCTAssertEqual(coordinator.policyForARepeat, .cancel, "The template can only be loaded once")
             XCTAssertEqual(coordinator.commits, 1, "Only the template")
         }
     }
 
-    func testThePageOpensInAFolderWithAnyName() async throws {
+    /// While the app waits for its template, only that is allowed.
+    func testOnlyTheTemplateIsAllowedWhenItIsExpected() async throws {
+        let coordinator = RecordingCoordinator(), page = WKWebView()
+        coordinator.webView = page
+        coordinator.loadTemplate(for: URL(fileURLWithPath: "/tmp", isDirectory: true))
+        page.navigationDelegate = coordinator
+        for address in ["http://127.0.0.1/?\(coordinator.templateMark)", "file:///usr/?\(coordinator.templateMark)", "file:///tmp/?x"] {
+            XCTAssertFalse(coordinator.isTemplate(try XCTUnwrap(URL(string: address))), address)
+        }
+        XCTAssertTrue(coordinator.isTemplate(try XCTUnwrap(URL(string: "file:///tmp/?\(coordinator.templateMark)"))))
+    }
+
+    func testThePageOpensInAFolderWithAnyNameAndFindsWhatIsThere() async throws {
         let names = ["a b", "50% #1?", "caf\u{E9}", "cafe\u{301}", "%20", "~'\"<>[]{}|^`\\", "😀", "C:", "a\nb", "a/../b", "./a"]
         for name in names {
             let folder = URL(fileURLWithPath: "/tmp/" + name, isDirectory: true)
-            let page = PageHost(markdown: "start", baseDirectory: folder)
-            try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'", timeout: 30)
+            let page = PageHost(markdown: "[start](other.md)", baseDirectory: folder)
+            try await page.wait(until: "document.querySelector('#content a')?.textContent === 'start'", timeout: 30)
+            let address = try await page.evaluate("document.querySelector('#content a').href") as? String
+            XCTAssertEqual(address, folder.appendingPathComponent("other.md").standardized.absoluteString, name)
         }
     }
 

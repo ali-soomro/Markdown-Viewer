@@ -45,6 +45,7 @@ final class AllowedContentTests: XCTestCase {
             "/a.css": ("text/css", Data("#styled { outline: 5px solid red }".utf8)),
             "/a.ttf": ("font/ttf", XCTUnwrap(Data(base64Encoded: boxesFont))),
         ])
+        defer { withExtendedLifetime(server) {} }
         let page = try await PageHost.loaded(markdown: "text")
         try await page.evaluate("""
         document.getElementById('content').innerHTML = `<img src="\(server.address)/a.png">

@@ -97,12 +97,20 @@ struct WebView: NSViewRepresentable, Equatable {
         var templateNavigation: WKNavigation?
         /// Nobody else can know this part of the template's address.
         let templateMark = UUID().uuidString
-        private var templateLoadAllowed = false
+        /// Set while the app waits for WebKit's question about that load, which it answers only once with yes.
+        private var expectedTemplate: URL?
 
         /// Paths in the document start at its folder. The mark after it does not change that.
         func loadTemplate(for folder: URL) {
-            let address = URL(string: folder.absoluteString + "?" + templateMark)
-            templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: address)
+            expectedTemplate = URL(string: folder.absoluteString + "?" + templateMark)
+            templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: expectedTemplate)
+        }
+
+        /// Any other page would run without the template's content security policy. WebKit can spell the folder
+        /// differently, for example without "..", so this compares the paths.
+        func isTemplate(_ address: URL) -> Bool {
+            guard let expectedTemplate, address.isFileURL, address.query == expectedTemplate.query else { return false }
+            return address.standardizedFileURL.path == expectedTemplate.standardizedFileURL.path
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -132,10 +140,9 @@ struct WebView: NSViewRepresentable, Equatable {
                 decisionHandler(.cancel)
                 return
             }
-            // Any other page would run without the template's content security policy.
-            let isTemplate = navigationAction.targetFrame?.isMainFrame == true && navigationAction.request.url?.query == templateMark
-            decisionHandler(isTemplate && !templateLoadAllowed ? .allow : .cancel)
-            if isTemplate { templateLoadAllowed = true }
+            let isAllowed = navigationAction.targetFrame?.isMainFrame == true && navigationAction.request.url.map(isTemplate) == true
+            if isAllowed { expectedTemplate = nil }
+            decisionHandler(isAllowed ? .allow : .cancel)
         }
 
         private func follow(_ link: URL) {
