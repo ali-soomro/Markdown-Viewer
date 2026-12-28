@@ -114,10 +114,10 @@ final class LocalImageTests: XCTestCase {
 
     func testAnInvalidAddressDoesNotStopTheRest() async throws {
         try write(png(width: 7), to: "a.png")
-        let page = PageHost(markdown: "![](http://[/b.png)\n\n![](a.png)", baseDirectory: folder)
+        let page = PageHost(markdown: "![](//[/b.png)\n\n![](a.png)", baseDirectory: folder)
         try await waitForWidths([7], on: page)
         let address = try await page.evaluate("document.querySelector('#content img').getAttribute('src')") as? String
-        XCTAssertEqual(address, "http://%5B/b.png")
+        XCTAssertEqual(address, "//%5B/b.png")
     }
 
     /// A style in a diagram could find it there and tell a web server.

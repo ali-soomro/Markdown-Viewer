@@ -13,7 +13,7 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
     var readPart: (FileHandle) throws -> Data? = { try $0.read(upToCount: 1_000_000) }
 
     /// Relative addresses start at the folder. Its own address could also name this computer.
-    init(folder: URL) { self.folder = URL(fileURLWithPath: folder.path, isDirectory: true) }
+    init(folder: URL) { self.folder = folder.host() == nil ? folder : URL(fileURLWithPath: folder.path, isDirectory: true) }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let address = task.request.url else { return }
