@@ -406,6 +406,7 @@ final class PageRecoveryTests: XCTestCase {
 
     func testAnOldPageOnlyLoadsTheEmptyOne() async throws {
         let coordinator = WebView.Coordinator(), webView = RecordingPage(), questions = QuestionHolder()
+        defer { questions.take()?.decide(.cancel) }
         webView.navigationDelegate = coordinator
         coordinator.webView = webView
         coordinator.pendingMarkdown = "[text](about:blank)"
@@ -441,6 +442,7 @@ final class PageRecoveryTests: XCTestCase {
 
     func testAnOldPageDoesNotLoadItsTemplateLate() async throws {
         let coordinator = FinishingCoordinator(), webView = RecordingPage(), decisions = QuestionHolder()
+        defer { decisions.take()?.decide(.cancel) }
         webView.navigationDelegate = decisions
         coordinator.webView = webView
         coordinator.loadTemplate(for: old)
@@ -448,13 +450,14 @@ final class PageRecoveryTests: XCTestCase {
         let load = try XCTUnwrap(decisions.take())
         webView.navigationDelegate = coordinator // WebKit also asks about the empty page, and insists on an answer.
         coordinator.retire()
+        let emptyLoad = webView.lastLoad
         XCTAssertEqual(webView.requests, ["load the template", "stop", "load nothing"])
         coordinator.webView(webView, decidePolicyFor: load.action) {
             XCTAssertEqual($0, .cancel)
             load.decide($0)
         }
         for _ in 0..<1500 where coordinator.finished.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertEqual(coordinator.finished, [try XCTUnwrap(webView.lastLoad)], "Only the empty page should load")
+        XCTAssertEqual(coordinator.finished as [WKNavigation?], [emptyLoad], "Only the empty page should load")
     }
 
     func testThePageTakesTheKeyboardOnlyWhenNothingElseHasIt() async throws {
