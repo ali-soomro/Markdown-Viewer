@@ -314,7 +314,7 @@ final class PageRecoveryTests: XCTestCase {
         images.readPart = {
             file = $0
             isReading.fulfill() // fails the second time
-            _ = answer.wait(timeout: .now() + 60)
+            guard answer.wait(timeout: .now() + 60) == .success else { throw POSIXError(.ETIMEDOUT) }
             return try readPart($0, $1)
         }
         try await page.evaluate("new Image().src = 'local-image:///?large.png'; 0")
@@ -432,12 +432,15 @@ final class PageRecoveryTests: XCTestCase {
         coordinator.loadTemplate(for: old)
         for _ in 0..<1500 where decisions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         let load = try XCTUnwrap(decisions.take())
+        webView.navigationDelegate = coordinator // WebKit also asks about the empty page, and insists on an answer.
         coordinator.retire()
         XCTAssertEqual(webView.requests, ["load the template", "stop", "load nothing"])
         coordinator.webView(webView, decidePolicyFor: load.action) {
             XCTAssertEqual($0, .cancel)
             load.decide($0)
         }
+        for _ in 0..<1500 where webView.url?.absoluteString != "about:blank" || webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(webView.url?.absoluteString, "about:blank")
     }
 
     func testThePageTakesTheKeyboardOnlyWhenNothingElseHasIt() async throws {
