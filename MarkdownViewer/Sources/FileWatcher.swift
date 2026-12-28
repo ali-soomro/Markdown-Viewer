@@ -76,16 +76,18 @@ struct OpenFile {
     /// Nil if it cannot be read, or if it is emptied meanwhile.
     var read: () -> Data?
 
-    /// Tests use `didRead` to change the file before the last look at it.
-    init?(path: String, didRead: @escaping () -> Void = {}) {
+    /// Tests use `didOpen` and `didRead` to change something right after the file was opened or read.
+    init?(path: String, didOpen: () -> Void = {}, didRead: @escaping () -> Void = {}) {
         // Without O_NONBLOCK, opening a pipe that has taken the place of the file would wait for its writer.
         let descriptor = open(path, O_RDONLY | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        didOpen()
         guard let version = FileVersion(descriptor: descriptor) else { return nil }
         self.version = version
         read = {
-            guard let data = try? handle.readToEnd() ?? Data() else { return nil }
+            // Not to the end, which a program that keeps writing could move away faster than this reads.
+            guard let data = try? handle.read(upToCount: version.size) ?? Data() else { return nil }
             didRead()
             let isStillEmpty = FileVersion(descriptor: handle.fileDescriptor)?.isEmpty
             return data.isEmpty == version.isEmpty && isStillEmpty == version.isEmpty ? data : nil
@@ -95,7 +97,8 @@ struct OpenFile {
 
 /// Tells one version of a file from another without reading it.
 struct FileVersion: Equatable {
-    let isEmpty: Bool
+    let size: Int
+    var isEmpty: Bool { size == 0 }
     /// Some volumes store times in whole seconds, so a quick second edit can look like the same version.
     let canMissEdits: Bool
     private let numbers: [Int]
@@ -103,10 +106,10 @@ struct FileVersion: Equatable {
     /// Nil if it is not a file.
     init?(file info: stat) {
         guard info.st_mode & S_IFMT == S_IFREG else { return nil }
-        isEmpty = info.st_size == 0
+        size = Int(info.st_size)
         canMissEdits = info.st_mtimespec.tv_nsec == 0
-        numbers = [Int(info.st_dev), Int(truncatingIfNeeded: info.st_ino), Int(info.st_size),
-                   info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+        numbers = [Int(info.st_dev), Int(truncatingIfNeeded: info.st_ino), info.st_mtimespec.tv_sec,
+                   info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
     }
 
     init?(descriptor: Int32) {

@@ -146,6 +146,17 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(emptiedAfter, [[], []], "An empty file has to wait")
     }
 
+    func testAFileThatKeepsChangingIsShownAtTheThirdCheck() async throws {
+        let watcher = FileWatcher()
+        var seen: [String] = []
+        watcher.start(url: file, interval: 3600) { seen.append(String(decoding: $0, as: UTF8.self)) }
+        for text in ["1", "12", "123", "1234"] {
+            try write(text)
+            await check(watcher, times: 1)
+        }
+        XCTAssertEqual(seen, ["123"])
+    }
+
     func testAnEmptyFileIsShownAfterTheNinthCheck() async throws {
         let watcher = FileWatcher()
         var seen: [Data] = []
@@ -165,6 +176,16 @@ final class FileWatcherTests: XCTestCase {
         let filledAgain = try XCTUnwrap(OpenFile(path: file.path, didRead: { self.overwrite("two") }))
         try write("")
         XCTAssertNil(filledAgain.read())
+        try write("")
+        let filledAfter = try XCTUnwrap(OpenFile(path: file.path, didRead: { self.overwrite("two") }))
+        XCTAssertNil(filledAfter.read())
+    }
+
+    /// Otherwise reading would not end while a program writes faster than that.
+    func testAGrowingFileIsReadUpToTheSizeItHad() throws {
+        let opened = try XCTUnwrap(OpenFile(path: file.path))
+        try write("one and more")
+        XCTAssertEqual(opened.read(), Data("one".utf8))
     }
 
     func testAnOpenFileStaysTheSameWhateverHappensAtItsPath() throws {
@@ -177,6 +198,12 @@ final class FileWatcherTests: XCTestCase {
             XCTAssertEqual(opened.read(), Data("one".utf8), replacement ?? "removed")
             XCTAssertNotEqual(opened.version, FileVersion(path: file.path))
         }
+
+        let version = FileVersion(path: file.path), aside = folder.appendingPathExtension("old")
+        defer { try? FileManager.default.removeItem(at: aside) }
+        let opened = OpenFile(path: file.path, didOpen: { XCTAssertEqual(rename(self.folder.path, aside.path), 0) })
+        XCTAssertNotNil(version)
+        XCTAssertEqual(opened?.version, version, "The version is that of the open file")
     }
 
     func testOnlyFilesAreOpened() async {
