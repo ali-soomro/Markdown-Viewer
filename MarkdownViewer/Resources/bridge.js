@@ -129,23 +129,15 @@
     chart.setBarData = checked(setBarData);
   }
 
-  // Mermaid removes other elements that have the id of a new diagram, also with a "d" or "i" before it. So take one that
-  // is not in the page, not even in another diagram. The ids of headings have no capital letters.
-  let diagramCount = 0; // over all renders, because one can start before the last one is done
-  function newDiagramId() {
-    let id;
-    do id = 'Mermaid-' + (++diagramCount); while (['', 'd', 'i'].some(prefix => document.getElementById(prefix + id)));
-    return id;
-  }
-
   let endlessDiagramsRefused = null;
+  let diagramCount = 0; // over all renders, because one can start before the last one is done
   async function renderMermaid(root) {
     if (!window.mermaid) return;
     if (!mermaidInitialized) ensureMermaid();
     const blocks = root.querySelectorAll('pre.mermaid-src');
     for (const block of blocks) {
       const src = block.textContent;
-      const id = newDiagramId();
+      const id = 'mermaid-' + (++diagramCount) + '-' + Math.floor(performance.now());
       const container = document.createElement('div');
       container.className = 'mermaid';
       try {
