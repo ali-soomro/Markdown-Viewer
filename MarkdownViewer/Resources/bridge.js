@@ -69,15 +69,37 @@
     }
   }
 
+  let pendingRestore = 0;
   function preserveScroll(fn) {
     const y = window.scrollY;
     const max = document.documentElement.scrollHeight - window.innerHeight;
     const ratio = max > 0 ? y / max : 0;
     fn();
-    requestAnimationFrame(() => {
+    cancelAnimationFrame(pendingRestore);
+    pendingRestore = requestAnimationFrame(() => {
       const newMax = document.documentElement.scrollHeight - window.innerHeight;
       window.scrollTo(0, Math.round(ratio * newMax));
     });
+  }
+
+  // The page has the address of the document's folder, so WebKit would follow a link such as "#setup" to that folder.
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]:not(.mermaid *)');
+    if (!link) return;
+    event.preventDefault();
+    scrollToHeading(md.utils.lib.mdurl.decode(link.getAttribute('href').slice(1)));
+  });
+
+  // Looks only at the document's own headings, because the element around them and the parts of diagrams have ids too.
+  function scrollToHeading(id) {
+    const el = document.getElementById('content');
+    const headings = el.querySelectorAll(':is(h1, h2, h3, h4, h5, h6):not(.mermaid *)');
+    // A heading without letters or digits has an empty id, but "#" always means the top.
+    const heading = Array.from(headings).find(h => h.id !== '' && h.id === id);
+    const isTop = id === '' || id.toLowerCase() === 'top';
+    if (!heading && !isTop) return;
+    cancelAnimationFrame(pendingRestore);
+    if (heading) heading.scrollIntoView(); else window.scrollTo(0, 0);
   }
 
   window.render = function (markdown) {
