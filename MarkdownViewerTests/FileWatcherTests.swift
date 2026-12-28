@@ -87,6 +87,16 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(reports, 1)
         await check(watcher, times: 2)
         XCTAssertEqual(reports, 2, "The file has changed since the first report was due")
+
+        try write("the last text")
+        for _ in 1...2 { watcher.check() }
+        try write("")
+        for _ in 1...9 { watcher.check() }
+        await reportsAreDone()
+        await check(watcher, times: 8)
+        XCTAssertEqual(reports, 3, "The checks made while a report waited do not count")
+        await check(watcher, times: 1)
+        XCTAssertEqual(reports, 4)
     }
 
     func testAFileThatCannotBeOpenedOrReadIsTriedAgain() async throws {
@@ -149,10 +159,10 @@ final class FileWatcherTests: XCTestCase {
     }
 
     func testAFileThatWasEmptyDuringTheReadIsNotRead() throws {
-        let emptiedAfter = try XCTUnwrap(OpenFile(path: file.path, didRead: { try? self.write("") }))
+        let emptiedAfter = try XCTUnwrap(OpenFile(path: file.path, didRead: { self.overwrite("") }))
         XCTAssertNil(emptiedAfter.read())
         try write("one")
-        let filledAgain = try XCTUnwrap(OpenFile(path: file.path, didRead: { try? self.write("two") }))
+        let filledAgain = try XCTUnwrap(OpenFile(path: file.path, didRead: { self.overwrite("two") }))
         try write("")
         XCTAssertNil(filledAgain.read())
     }
@@ -226,12 +236,16 @@ final class FileWatcherTests: XCTestCase {
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
     }
 
+    private func overwrite(_ text: String) {
+        do { try write(text) } catch { XCTFail("\(error)") }
+    }
+
     private func write(_ text: String) throws { try Data(text.utf8).write(to: file) }
 
     private func wait(line: UInt = #line, until condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(20)
+        let deadline = ContinuousClock.now + .seconds(20)
         while !condition() {
-            guard Date() < deadline else { return XCTFail("Timed out", line: line) }
+            guard ContinuousClock.now < deadline else { return XCTFail("Timed out", line: line) }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
     }

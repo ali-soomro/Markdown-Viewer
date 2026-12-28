@@ -53,9 +53,11 @@ final class ReloadRuleTests: XCTestCase {
         var info = stat()
         info.st_mode = S_IFREG
         info.st_size = 1
+        info.st_mtimespec.tv_nsec = 1
+        info.st_ctimespec.tv_nsec = 1
         var modified = info, changed = info
-        modified.st_mtimespec.tv_nsec = 1
-        changed.st_ctimespec.tv_nsec = 1
+        modified.st_mtimespec.tv_nsec = 2
+        changed.st_ctimespec.tv_nsec = 2
         XCTAssertNotEqual(FileVersion(file: modified), FileVersion(file: info))
         XCTAssertNotEqual(FileVersion(file: changed), FileVersion(file: info))
     }
