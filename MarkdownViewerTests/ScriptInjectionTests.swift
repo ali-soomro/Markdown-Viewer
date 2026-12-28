@@ -242,6 +242,14 @@ final class ScriptInjectionTests: XCTestCase {
         XCTAssertEqual(answer("file:///tmp/b/?\(mark)"), .cancel)
     }
 
+    /// WebKit leaves out this name for the computer itself.
+    func testThePageOpensIfTheAddressNamesThisComputer() async throws {
+        for host in ["localhost", "LocalHost"] {
+            let page = PageHost(markdown: "[start](other.md)", baseDirectory: URL(string: "file://\(host)/tmp/a/"))
+            try await page.wait(until: "document.querySelector('#content a')?.href === 'file:///tmp/a/other.md'", timeout: 30)
+        }
+    }
+
     func testThePageOpensInAFolderWithAnyNameAndFindsWhatIsThere() async throws {
         let names = ["a b", "50% #1?", "caf\u{E9}", "cafe\u{301}", "%20", "~'\"<>[]{}|^`\\", "😀", "C:", "a\nb", "a/../b", "./a"]
         for name in names {

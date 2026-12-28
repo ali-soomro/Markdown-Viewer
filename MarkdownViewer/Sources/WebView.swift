@@ -102,7 +102,9 @@ struct WebView: NSViewRepresentable, Equatable {
 
         /// Paths in the document start at its folder. The mark after it does not change that.
         func loadTemplate(for folder: URL) {
-            expectedTemplate = URL(string: folder.absoluteString + "?" + templateMark)
+            // WebKit leaves out "localhost", and the address has to come back as it was.
+            let address = folder.absoluteString.replacingOccurrences(of: "file://localhost/", with: "file:///", options: [.anchored, .caseInsensitive])
+            expectedTemplate = URL(string: address + "?" + templateMark)
             templateNavigation = webView?.loadHTMLString(WebView.renderedTemplate, baseURL: expectedTemplate)
         }
 
