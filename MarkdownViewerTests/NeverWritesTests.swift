@@ -17,6 +17,11 @@ final class NeverWritesTests: XCTestCase {
     /// Notes errors instead of showing them.
     private final class Window: NSWindow {
         var errors: [Error] = []
+
+        required override init(contentRect: NSRect, styleMask: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
+            super.init(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: flag)
+        }
+
         override func presentError(_ error: Error) -> Bool {
             errors.append(error)
             return false
@@ -24,8 +29,11 @@ final class NeverWritesTests: XCTestCase {
     }
 
     func testOnlyTheWindowOfAPageRefusesSaveAndSaveAs() async throws {
-        let window = Window(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled],
-                            backing: .buffered, defer: true)
+        // The commands are added to the window's class, so this uses one that no earlier run has changed.
+        let ownClass: AnyClass = try XCTUnwrap(objc_allocateClassPair(Window.self, "Window \(UUID().uuidString)", 0))
+        objc_registerClassPair(ownClass)
+        let window = try XCTUnwrap(ownClass as? Window.Type)
+            .init(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         let commands = [#selector(NSDocument.save(_:)), #selector(NSDocument.saveAs(_:))]
         for command in commands { XCTAssertFalse(window.responds(to: command)) }
