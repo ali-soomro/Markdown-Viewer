@@ -41,6 +41,12 @@ final class FootnoteTests: XCTestCase {
             """)
     }
 
+    /// Markdown-it reads "[a][b]" in another way as soon as there is a list of link definitions, even an empty one.
+    func testADocumentWithoutDefinitionsIsReadAsBefore() async throws {
+        let html = try await render("[`code`][text `]")
+        XCTAssertEqual(html, "<p>[<code>code</code>][text `]</p>")
+    }
+
     func testAFootnoteOfSeveralLinesIsOneParagraph() async throws {
         let html = try await render("[ref]\n\n[^1]: Source \"first\n[ref]: other.md\nlast\"\n    code\n\n[ref]: page.md")
         XCTAssertEqual(html, """

@@ -37,13 +37,13 @@
   // Footnotes are not supported, so "[^1]: Source" is shown as text. Markdown-it would make "[^1]" a link to "Source".
   const linkDefinition = md.block.ruler.__rules__.find(rule => rule.name === 'reference').fn; // there is no public getter
   md.block.ruler.at('reference', (state, startLine, endLine) => {
-    const links = state.env.references || {};
+    const links = state.env.references;
     state.env.references = {};
     const found = linkDefinition(state, startLine, endLine);
     const [[label, link] = ['']] = Object.entries(state.env.references);
     state.env.references = links;
     const isFootnote = label.startsWith('^');
-    if (link && !isFootnote) links[label] ??= link; // the first definition of a label counts
+    if (link && !isFootnote) (state.env.references ??= {})[label] ??= link; // the first definition of a label counts
     if (isFootnote) {
       state.push('paragraph_open', 'p', 1);
       const text = state.push('inline', '', 0);
