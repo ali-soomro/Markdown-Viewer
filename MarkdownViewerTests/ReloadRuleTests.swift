@@ -1,7 +1,7 @@
 import XCTest
 
 /// One letter for what each check finds: a different letter is a different version, "." an empty file, "," the same after
-/// it was touched, and "-" no file. The result has a "!" for each check that leads to a reload.
+/// it was touched, ":" another empty file, and "-" no file. The result has a "!" for each check that leads to a reload.
 final class ReloadRuleTests: XCTestCase {
     func testAChangeCountsOnceTheFileStaysTheSame() {
         XCTAssertEqual(reloads("aabbb"), " ! ! ")
@@ -23,6 +23,7 @@ final class ReloadRuleTests: XCTestCase {
     func testAnEmptyFileCountsAfterTwoSeconds() {
         XCTAssertEqual(reloads("aa........."), " !        !")
         XCTAssertEqual(reloads("aa..,.,,..."), " !        !", "Touching it does not start the two seconds again")
+        XCTAssertEqual(reloads("aa....::::."), " !        !", "Nor does another empty file")
     }
 
     func testAnEmptyFileGetsTheFullTimeAgainAfterItWasMissing() {
@@ -54,7 +55,8 @@ final class ReloadRuleTests: XCTestCase {
         return String(checks.enumerated().map { position, check -> Character in
             var info = stat()
             info.st_mode = S_IFREG
-            info.st_size = ".,".contains(check) ? 0 : 1
+            info.st_size = ".,:".contains(check) ? 0 : 1
+            info.st_ino = check == ":" ? 2 : 1
             info.st_mtimespec = timespec(tv_sec: Int(check.asciiValue!), tv_nsec: wholeSeconds ? 0 : 1)
             let version = check == "-" ? nil : FileVersion(file: info)
             guard rule.shouldReload(version) else { return " " }

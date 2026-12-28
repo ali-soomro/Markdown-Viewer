@@ -149,36 +149,29 @@ final class FileWatcherTests: XCTestCase {
     }
 
     func testTheViewFollowsItsDocumentAndFile() async throws {
-        let first = MarkdownDocument(), second = MarkdownDocument()
-        let page = PageHost(ContentView(document: first, fileURL: file))
+        let first = MarkdownDocument(), second = MarkdownDocument(), watcher = FileWatcher()
+        let page = PageHost(ContentView(document: first, fileURL: file, watcher: watcher))
         try await wait { first.text == "one" }
         // SwiftUI can replace the document object of a window.
         page.update(ContentView(document: second, fileURL: file))
-        try await wait { second.text == "one" }
-        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'one'")
+        try write("two")
+        try await wait { second.text == "two" }
+        try await page.wait(until: "document.querySelector('#content p')?.textContent === 'two'")
+        XCTAssertEqual(first.text, "one")
 
         let other = folder.appendingPathComponent("b.md")
         try Data("other".utf8).write(to: other)
         page.update(ContentView(document: second, fileURL: other))
         try await wait { second.text == "other" }
-        try write("two")
-        try await oldWatchesHadTime()
-        XCTAssertEqual([first.text, second.text], ["one", "other"])
+        try write("three")
+        await check(watcher, times: 5)
+        XCTAssertEqual(second.text, "other")
 
         page.update(ContentView(document: second, fileURL: nil))
+        await reportsAreDone()
         try Data("changed".utf8).write(to: other)
-        try await oldWatchesHadTime()
+        await check(watcher, times: 5)
         XCTAssertEqual(second.text, "other")
-    }
-
-    /// An old watch would need two checks. Five new ones, one after the other, take longer than that.
-    private func oldWatchesHadTime() async throws {
-        for _ in 1...5 {
-            var isNoticed = false
-            let watcher = FileWatcher()
-            watcher.start(url: file) { _ in isNoticed = true }
-            try await wait { isNoticed }
-        }
     }
 
     private func check(_ watcher: FileWatcher, times: Int) async {

@@ -84,7 +84,7 @@ struct OpenFile {
         guard let version = FileVersion(descriptor: descriptor) else { return nil }
         self.version = version
         read = {
-            guard let data = try? handle.readToEnd() ?? Data(),
+            guard let data = try? handle.readToEnd() ?? Data(), data.isEmpty == version.isEmpty,
                   FileVersion(descriptor: handle.fileDescriptor)?.isEmpty == version.isEmpty else { return nil }
             return data
         }

@@ -4,7 +4,13 @@ struct ContentView: View {
     @ObservedObject var document: MarkdownDocument
     let fileURL: URL?
 
-    @StateObject private var watcher = FileWatcher()
+    @StateObject private var watcher: FileWatcher
+
+    init(document: MarkdownDocument, fileURL: URL?, watcher: @autoclosure @escaping () -> FileWatcher = FileWatcher()) {
+        self.document = document
+        self.fileURL = fileURL
+        _watcher = StateObject(wrappedValue: watcher())
+    }
 
     var body: some View {
         WebView(markdown: document.text, baseDirectory: fileURL?.deletingLastPathComponent())
