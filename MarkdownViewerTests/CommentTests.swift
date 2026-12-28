@@ -8,7 +8,7 @@ final class CommentTests: XCTestCase {
             # Title <!-- omit in toc -->
 
             Before <!-- one --> between <!-- two
-            lines --> after <!--> and <!-- a -- b --->
+            lines --> after <!--> and <!-- a -- b ---> <!--note@example.com> -->
 
             <!-- alone -->
 
@@ -22,7 +22,7 @@ final class CommentTests: XCTestCase {
 
     func testOtherTextStays() async throws {
         let shown = try await blocks(in: """
-            `<!-- code -->` \\<!-- escaped --> <b>tag</b> <!-- unfinished
+            <!-- hidden -->`<!-- code -->` \\<!-- escaped --> <b>tag</b> <!-- unfinished
 
             Next -->
 
@@ -36,8 +36,8 @@ final class CommentTests: XCTestCase {
     func testTextAroundACommentDoesNotBecomeAWebAddress() async throws {
         let page = PageHost(markdown: "https<!-- a -->://example.com")
         try await page.wait(until: "document.querySelector('#content p')")
-        let links = try await page.evaluate("document.querySelectorAll('#content a').length") as? Int
-        XCTAssertEqual(links, 0)
+        let html = try await page.evaluate("document.querySelector('#content p').innerHTML") as? String
+        XCTAssertEqual(html, "https://example.com")
     }
 
     /// Counts the searches, because a slow computer must not fail the test.
@@ -56,13 +56,13 @@ final class CommentTests: XCTestCase {
         XCTAssertEqual(searches, 1)
     }
 
-    /// The kind and text of each block that takes up space.
+    /// The kind and text of each block that is shown.
     private func blocks(in markdown: String) async throws -> [String]? {
         let page = PageHost(markdown: markdown)
         try await page.wait(until: "document.querySelector('#content > *')")
         return try await page.evaluate("""
             Array.from(document.querySelectorAll('#content :is(h1, p, li, th, pre)'))
-              .filter(block => block.offsetHeight > 0)
+              .filter(block => getComputedStyle(block).display !== 'none')
               .map(block => block.tagName + ':' + block.textContent.trim().replace(/\\s+/g, ' '))
             """) as? [String]
     }

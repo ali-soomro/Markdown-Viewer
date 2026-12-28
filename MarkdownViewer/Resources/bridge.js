@@ -35,8 +35,8 @@
   md.linkify.match = text => findLinks(text).filter(link => link.schema.endsWith(':') || /^www\./i.test(link.text));
 
   // Raw HTML stays off, so markdown-it shows comments as text. This hides everything from "<!--" to the next "-->" in
-  // the same paragraph, heading or table cell.
-  md.inline.ruler.at('html_inline', (state, silent) => {
+  // the same paragraph, heading or table cell. It comes before addresses in angle brackets, which can look alike.
+  md.inline.ruler.before('autolink', 'comment', (state, silent) => {
     if (!state.src.startsWith('<!--', state.pos)) return false;
     // Looking for the end only once keeps text with many unfinished comments fast.
     if (state.lastCommentEnd === undefined) state.lastCommentEnd = state.src.lastIndexOf('-->');
