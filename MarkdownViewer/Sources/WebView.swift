@@ -35,6 +35,9 @@ struct WebView: NSViewRepresentable, Equatable {
         return webView
     }
 
+    /// The view of a new page is there already.
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.processEnded = {} }
+
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.pendingMarkdown = markdown
         if context.coordinator.bridgeReady {

@@ -9,7 +9,8 @@ final class PageRecoveryTests: XCTestCase {
     private var old: URL { root.appendingPathComponent("old", isDirectory: true) }
     private var new: URL { root.appendingPathComponent("new", isDirectory: true) }
 
-    private let document = MarkdownDocument()
+    private let document = MarkdownDocument(), start = ContinuousClock.now
+    private var last = "start"
 
     override func setUpWithError() throws {
         for (folder, width) in [(old, 10), (new, 20)] {
@@ -32,54 +33,86 @@ final class PageRecoveryTests: XCTestCase {
         }
     }
 
-    func testTheKeysStillReachTheNewPage() async throws {
+    /// Nobody has clicked on the page.
+    func testTheArrowKeysScrollEachNewPage() async throws {
         let page = open("text", in: old)
         try await waitUntilShown("text", from: old, on: page)
-        let webView = try page.webView, window = try XCTUnwrap(webView.window)
-        XCTAssertTrue(window.makeFirstResponder(webView))
+        try await assertThatAnArrowKeyScrolls(page)
         update(page, to: "text", in: new)
         try await waitUntilShown("text", from: new, on: page)
-        XCTAssertNotIdentical(try page.webView, webView)
-        for _ in 0..<500 where try window.firstResponder !== page.webView { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertIdentical(window.firstResponder, try page.webView)
+        try await assertThatAnArrowKeyScrolls(page)
+        try await endProcess(of: page)
+        try await waitUntilShown("text", from: new, on: page)
+        try await assertThatAnArrowKeyScrolls(page)
     }
 
+    /// The edit of the file with the new name only arrives if the new name has.
     func testAnEditOrANewNameKeepsThePage() async throws {
+        for name in ["a.md", "b.md"] { try Data(markdown("before").utf8).write(to: old.appendingPathComponent(name)) }
         let page = open("before", in: old)
         try await waitUntilShown("before", from: old, on: page)
         let webView = try page.webView
         update(page, to: "before", in: old, name: "b.md")
-        update(page, to: "after", in: old, name: "b.md")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        try Data(markdown("after").utf8).write(to: old.appendingPathComponent("b.md"))
         try await waitUntilShown("after", from: old, on: page)
         XCTAssertIdentical(try page.webView, webView)
     }
 
-    func testTheDocumentComesBackWhenTheProcessEnds() async throws {
-        let page = open("text", in: old)
-        try await waitUntilShown("text", from: old, on: page)
-        let id = try XCTUnwrap(try page.webView.value(forKey: "_webProcessIdentifier") as? Int32)
-        guard id > 0, kill(id, SIGKILL) == 0 else { throw POSIXError(.ESRCH) } // the process of this test's own page
-        try await waitForAnother(than: try page.webView, on: page)
-        try await waitUntilShown("text", from: old, on: page)
+    /// The two spellings of é are different on purpose. All this happens within a minute, whatever the real time is.
+    func testAfterTheFourthEndOnlyAnEditBringsTheDocumentBack() async throws {
+        let page = open("start", in: old)
+        try await waitUntilShown("start", from: old, on: page)
+        for text in ["caf\u{E9}", "cafe\u{301}"] {
+            // An edit starts the count again, so these are never too many.
+            for edit in ["one", "two"] {
+                for _ in 1...3 { try await endProcess(of: page) }
+                try await waitUntilShown(last, from: old, on: page)
+                let webView = try page.webView
+                update(page, to: edit, in: old)
+                last = edit
+                try await waitUntilShown(edit, from: old, on: page)
+                XCTAssertIdentical(try page.webView, webView)
+            }
+            for _ in 1...3 { try await endProcess(of: page) }
+            try await waitUntilShown(last, from: old, on: page)
+            let webView = try page.webView
+            try killProcess(of: page)
+            for _ in 0..<1500 where try processID(of: page) != 0 { try await Task.sleep(nanoseconds: 20_000_000) }
+            try await Task.sleep(nanoseconds: 500_000_000)
+            XCTAssertIdentical(try page.webView, webView)
+            XCTAssertEqual(try processID(of: page), 0, "It should not be tried a fourth time")
+            update(page, to: text, in: old)
+            last = text
+            try await waitUntilShown(text, from: old, on: page)
+        }
     }
 
-    /// Without real processes, because that could take more than a minute on a busy computer.
-    func testAfterTheFourthEndOnlyAnEditBringsTheDocumentBack() async throws {
-        let page = open("caf\u{E9}", in: old)
-        for edit in ["cafe\u{301}", "last"] {
-            for _ in 1...3 {
-                let webView = try page.webView
-                try page.coordinator.webViewWebContentProcessDidTerminate(webView)
-                try await waitForAnother(than: webView, on: page)
-            }
+    func testAMoveBringsTheDocumentBackTooAndThenEditsKeepThePage() async throws {
+        let page = open("text", in: old)
+        for _ in 1...4 {
             let webView = try page.webView
             try page.coordinator.webViewWebContentProcessDidTerminate(webView)
-            try await Task.sleep(nanoseconds: 500_000_000)
-            XCTAssertIdentical(try page.webView, webView, "It should not be tried a fourth time")
-            update(page, to: edit, in: old)
-            try await waitForAnother(than: webView, on: page)
-            try await waitUntilShown(edit, from: old, on: page)
+            for _ in 0..<50 where try page.webView === webView { try await Task.sleep(nanoseconds: 20_000_000) }
         }
+        update(page, to: "text", in: new)
+        try await waitUntilShown("text", from: new, on: page)
+        let webView = try page.webView
+        update(page, to: "after", in: new)
+        try await waitUntilShown("after", from: new, on: page)
+        XCTAssertIdentical(try page.webView, webView)
+    }
+
+    func testAnOldPageDoesNotReplaceTheNewOne() async throws {
+        let page = open("text", in: old)
+        let oldView = try page.webView, oldCoordinator = try page.coordinator
+        update(page, to: "text", in: new)
+        try await waitUntilShown("text", from: new, on: page)
+        let webView = try page.webView
+        XCTAssertNotIdentical(webView, oldView)
+        oldCoordinator.webViewWebContentProcessDidTerminate(oldView)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertIdentical(try page.webView, webView)
     }
 
     func testOnlyTheLastMinuteCounts() {
@@ -95,12 +128,54 @@ final class PageRecoveryTests: XCTestCase {
 
     private func open(_ text: String, in folder: URL) -> PageHost {
         document.text = markdown(text)
-        return PageHost(ContentView(document: document, fileURL: folder.appendingPathComponent("a.md")))
+        return PageHost(content(in: folder, name: "a.md"))
     }
 
     private func update(_ page: PageHost, to text: String, in folder: URL, name: String = "a.md") {
         document.text = markdown(text)
-        page.update(ContentView(document: document, fileURL: folder.appendingPathComponent(name)))
+        page.update(content(in: folder, name: name))
+    }
+
+    private func content(in folder: URL, name: String) -> ContentView {
+        var content = ContentView(document: document, fileURL: folder.appendingPathComponent(name))
+        content.now = { [start] in start }
+        return content
+    }
+
+    private func processID(of page: PageHost) throws -> Int32 {
+        try XCTUnwrap(try page.webView.value(forKey: "_webProcessIdentifier") as? Int32)
+    }
+
+    /// Kills the process of this test's own page.
+    private func killProcess(of page: PageHost) throws {
+        let id = try processID(of: page)
+        guard id > 0, kill(id, SIGKILL) == 0 else { throw POSIXError(.ESRCH) }
+    }
+
+    /// Kills it as soon as there is one, and waits for the new page.
+    private func endProcess(of page: PageHost) async throws {
+        let webView = try page.webView
+        for _ in 0..<1500 where try processID(of: page) == 0 { try await Task.sleep(nanoseconds: 20_000_000) }
+        try killProcess(of: page)
+        for _ in 0..<1500 where try page.webView === webView { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNotIdentical(try page.webView, webView, "There should be a new page")
+    }
+
+    private func assertThatAnArrowKeyScrolls(_ page: PageHost, line: UInt = #line) async throws {
+        let window = try XCTUnwrap(try page.webView.window)
+        for _ in 0..<500 where try window.firstResponder !== page.webView { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await page.evaluate("document.body.style.height = '5000px'; 0")
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        for _ in 0..<50 { // The page may not be ready for the first ones.
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [.numericPad, .function], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                windowNumber: window.windowNumber, context: nil, characters: down,
+                                                                charactersIgnoringModifiers: down, isARepeat: false, keyCode: 125)))
+            }
+            try await Task.sleep(nanoseconds: 200_000_000)
+            if try await page.evaluate("scrollY > 0") as? Bool == true { return }
+        }
+        XCTFail("The arrow key should scroll the page", line: line)
     }
 
     private func waitUntilShown(_ text: String, from folder: URL, on page: PageHost, line: UInt = #line) async throws {
@@ -109,13 +184,5 @@ final class PageRecoveryTests: XCTestCase {
             (link => link?.textContent === '\(text)' && link.href === '\(link)')(document.querySelector('#content a'))
               && document.querySelector('#content img').naturalWidth === \(folder == old ? 10 : 20)
             """, timeout: 30, line: line)
-    }
-
-    private func waitForAnother(than webView: WKWebView, on page: PageHost, line: UInt = #line) async throws {
-        for _ in 0..<1500 {
-            if let new = try? page.webView, new !== webView { return }
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-        XCTFail("There should be a new page", line: line)
     }
 }
