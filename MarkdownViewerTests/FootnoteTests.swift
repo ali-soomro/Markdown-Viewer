@@ -45,6 +45,8 @@ final class FootnoteTests: XCTestCase {
     func testADocumentWithoutDefinitionsIsReadAsBefore() async throws {
         let html = try await render("[`code`][text `]")
         XCTAssertEqual(html, "<p>[<code>code</code>][text `]</p>")
+        let withFootnote = try await render("Claim[^1]\n\n[^1]: Source\n\n[`code`][text `]")
+        XCTAssertEqual(withFootnote, "<p>Claim[^1]</p>\n<p>[^1]: Source</p>\n<p>[<code>code</code>][text `]</p>")
     }
 
     func testAFootnoteOfSeveralLinesIsOneParagraph() async throws {
