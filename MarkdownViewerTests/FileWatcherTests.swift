@@ -62,20 +62,18 @@ final class FileWatcherTests: XCTestCase {
     func testChecksAboutFourTimesASecond() async throws {
         for _ in 1...20 {
             let watcher = FileWatcher()
-            let isDone = expectation(description: "Five checks")
-            var times = [ContinuousClock.now] // only used by the checks, until there are six
+            let lock = NSLock()
+            var times = [ContinuousClock.now]
             watcher.steps.look = { _ in
-                if times.count < 6 {
-                    times.append(ContinuousClock.now)
-                    if times.count == 6 { isDone.fulfill() }
-                }
+                lock.withLock { times.append(ContinuousClock.now) }
                 return nil // Without a file there are no reports, which checks have to wait for.
             }
             watcher.start(url: file) { _ in }
-            await fulfillment(of: [isDone], timeout: 60)
+            try await Task.sleep(nanoseconds: 2_000_000_000)
             watcher.stop()
-            let waits = zip(times, times.dropFirst()).map { $1 - $0 }
-            if waits.allSatisfy({ (.milliseconds(150)...(.milliseconds(400))).contains($0) }) { return }
+            let firstSix = lock.withLock { times.prefix(6) }
+            let waits = zip(firstSix, firstSix.dropFirst()).map { $1 - $0 }
+            if waits.count == 5 && waits.allSatisfy({ (.milliseconds(150)...(.milliseconds(400))).contains($0) }) { return }
         }
         XCTFail("The checks never came in time")
     }
@@ -432,6 +430,25 @@ final class FileWatcherTests: XCTestCase {
         DispatchQueue.global().async { if OpenFile(path: pipe) == nil { refused.fulfill() } }
         await fulfillment(of: [refused], timeout: 30)
         close(open(pipe, O_WRONLY | O_NONBLOCK)) // ends the wait if there is one
+    }
+
+    func testTheViewOnlyTakesANewText() async throws {
+        let document = MarkdownDocument(), watcher = FileWatcher()
+        document.text = "one"
+        var comparisons = 0, updates = 0
+        watcher.steps.isSame = { new, shown in
+            DispatchQueue.main.async { comparisons += 1 }
+            return new.hasSameScalars(as: shown)
+        }
+        let subscription = document.objectWillChange.sink { updates += 1 }
+        defer { subscription.cancel() }
+        let page = PageHost(ContentView(document: document, fileURL: file, watcher: watcher))
+        try await wait { comparisons == 1 }
+        XCTAssertEqual(updates, 0)
+        try write("another")
+        try await wait { document.text == "another" }
+        XCTAssertEqual(updates, 1)
+        withExtendedLifetime(page) {}
     }
 
     func testTheViewFollowsItsDocumentAndFile() async throws {

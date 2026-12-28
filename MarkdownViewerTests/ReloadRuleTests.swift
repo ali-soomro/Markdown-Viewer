@@ -47,6 +47,7 @@ final class ReloadRuleTests: XCTestCase {
     func testAFileWithTimesInWholeSecondsIsReloadedAgainEveryTenChecks() {
         XCTAssertEqual(reloads("aaaaaaaaaaa-aaaaaaaaaaaa", wholeSeconds: true), " !          !         ! ")
         XCTAssertEqual(reloads("aaaa-aaaaaaa", wholeSeconds: true), " !         !", "All checks count")
+        XCTAssertEqual(reloads("aabacaaaaaaad", wholeSeconds: true), " !         !!", "It is none of the three changes and does not hide any")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaa", failing: 11...12, wholeSeconds: true), " !         !!! ")
         XCTAssertEqual(reloads("aaaaaaaaaaaaaaaaaaaaaaaa"), " !                      ")
     }

@@ -163,8 +163,8 @@ struct ReloadRule {
     }
 
     mutating func didReload(_ version: FileVersion?) {
+        if version != reloaded { checksWithNews = 0 }
         reloaded = version
-        checksWithNews = 0
         checks = 0
         emptyChecks = 0
     }
