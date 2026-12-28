@@ -20,7 +20,7 @@ struct WebView: NSViewRepresentable, Equatable {
         config.userContentController = userContent
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
@@ -123,8 +123,6 @@ struct WebView: NSViewRepresentable, Equatable {
                 decisionHandler(.cancel)
                 return
             }
-            // Reload in the context menu: the page stays, so show the document in it again.
-            if navigationAction.navigationType == .reload { flush() }
             decisionHandler(allowsNextLoad() ? .allow : .cancel)
         }
 
@@ -133,5 +131,13 @@ struct WebView: NSViewRepresentable, Equatable {
             defer { templateLoadAllowed = true }
             return !templateLoadAllowed
         }
+    }
+}
+
+private final class PageView: WKWebView {
+    /// The page can only be loaded once, so do not offer to reload it.
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierReload" }
     }
 }

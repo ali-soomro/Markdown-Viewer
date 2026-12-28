@@ -120,6 +120,16 @@ final class ScriptInjectionTests: XCTestCase {
         try await forEachDestination { page, destination in page.update(markdown: self.redirect(to: destination)) }
     }
 
+    /// WebKit takes a redirect to the page itself for a reload. Rendering again would bring the redirect back.
+    func testDiagramCannotRefreshThePageAgainAndAgain() async throws {
+        let page = try await PageHost.recordingBlocked()
+        let navigations = try NavigationRecorder(page)
+        page.update(markdown: redirect(to: try XCTUnwrap(try page.webView.url?.absoluteString)))
+        for _ in 0..<250 where navigations.decisions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(navigations.decisions.map(\.policy), [.cancel])
+    }
+
     /// The first render can come before loading has finished, so that must not matter.
     func testOnlyTheFirstLoadIsAllowed() {
         let coordinator = WebView.Coordinator()
@@ -156,13 +166,11 @@ final class ScriptInjectionTests: XCTestCase {
         }
     }
 
-    func testReloadShowsTheDocumentAgain() async throws {
+    func testReloadIsRefused() async throws {
         let page = try await PageHost.recordingBlocked()
         let navigations = try NavigationRecorder(page)
         let address = try XCTUnwrap(try page.webView.url?.absoluteString)
-        try await page.evaluate("document.querySelector('#content p').textContent = 'changed'; 0")
         try page.webView.reload()
-        try await page.wait(until: "document.querySelector('#content p').textContent === 'start'")
         try await navigations.assertRefused(address, on: page)
     }
 

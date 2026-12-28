@@ -11,17 +11,30 @@ final class LinkMenuTests: XCTestCase {
         var opened: [String] = []
         try page.coordinator.openURL = { opened.append($0.absoluteString) }
         let navigations = try NavigationRecorder(page)
-        let click = try await rightClick(on: page)
-        let chooser = OpenLinkChooser(click)
-        try page.webView.uiDelegate = chooser
+        let link = try await page.evaluate("(r => [r.left + 5, r.top + 5])(document.querySelector('#content a').getBoundingClientRect())")
+        let click = try rightClick(at: XCTUnwrap(link as? [Double]), in: page)
+        let menu = MenuReader(click, choosing: "WKMenuItemIdentifierOpenLink")
+        try page.webView.uiDelegate = menu
         try page.webView.rightMouseDown(with: click)
         try await navigations.assertRefused(address, on: page)
         XCTAssertEqual(opened, [address])
     }
 
-    private func rightClick(on page: PageHost) async throws -> NSEvent {
-        let position = try await page.evaluate("(r => [r.left + 5, r.top + 5])(document.querySelector('#content a').getBoundingClientRect())")
-        let point = try XCTUnwrap(position as? [Double])
+    /// The page can only be loaded once, so the command would do nothing.
+    func testReloadIsNotOffered() async throws {
+        let page = PageHost(markdown: "text")
+        try await page.wait(until: "document.querySelector('#content p')")
+        try await page.settle()
+        let click = try rightClick(at: [450, 600], in: page) // far below the text
+        let menu = MenuReader(click)
+        try page.webView.uiDelegate = menu
+        try page.webView.rightMouseDown(with: click)
+        for _ in 0..<250 where menu.offered == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNotNil(menu.offered, "WebKit showed no menu")
+        XCTAssertEqual(menu.offered?.contains("WKMenuItemIdentifierReload"), false)
+    }
+
+    private func rightClick(at point: [Double], in page: PageHost) throws -> NSEvent {
         let webView = try page.webView
         let y = webView.isFlipped ? point[1] : webView.bounds.height - point[1]
         return try XCTUnwrap(NSEvent.mouseEvent(
@@ -31,20 +44,27 @@ final class LinkMenuTests: XCTestCase {
     }
 }
 
-/// Chooses "Open Link" in the menu WebKit is about to show, and keeps the menu from appearing.
+/// Reads the menu WebKit is about to show, can choose a command in it, and keeps it from appearing.
 @MainActor
-private final class OpenLinkChooser: NSObject, WKUIDelegate {
+private final class MenuReader: NSObject, WKUIDelegate {
     private let click: NSEvent
+    private let choice: String?
+    /// The identifiers of the commands that a user could choose, once there was a menu.
+    private(set) var offered: [String]?
 
-    init(_ click: NSEvent) { self.click = click }
+    init(_ click: NSEvent, choosing choice: String? = nil) {
+        self.click = click
+        self.choice = choice
+    }
 
     @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
     func webView(_ webView: WKWebView, proposed menu: NSMenu, element: Any?, userInfo: Any?, answer: @escaping (NSMenu?) -> Void) {
         // AppKit calls this just before it shows a menu.
         webView.willOpenMenu(menu, with: click)
         menu.update()
-        if let item = menu.items.first(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }),
-           item.isEnabled, !item.isHidden {
+        let items = menu.items.filter { $0.isEnabled && !$0.isHidden }
+        offered = items.compactMap { $0.identifier?.rawValue }
+        if let choice, let item = items.first(where: { $0.identifier?.rawValue == choice }) {
             _ = (item.target as? NSObject)?.perform(item.action, with: item)
         }
         answer(nil)
