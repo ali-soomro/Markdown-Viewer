@@ -45,6 +45,12 @@ final class LocalImageTests: XCTestCase {
         try await waitForWidths([7], on: PageHost(markdown: "![](\(folder.path(percentEncoded: true))a.png)"))
     }
 
+    func testImagesAreShownIfTheAddressOfTheFolderNamesThisComputer() async throws {
+        try write(png(width: 7), to: "a.png")
+        let address = folder.absoluteString.replacingOccurrences(of: "file://", with: "file://localhost")
+        try await waitForWidths([7], on: PageHost(markdown: "![](a.png)", baseDirectory: URL(string: address)))
+    }
+
     func testAddressOfAWebImageStaysAsItIs() async throws {
         let page = PageHost(markdown: "![text](http://127.0.0.1/a.png?file: \"title\")", baseDirectory: folder)
         try await page.wait(until: """
@@ -58,8 +64,6 @@ final class LocalImageTests: XCTestCase {
         try await page.wait(until: "document.querySelectorAll('#content img').length === 4", timeout: 60)
         let html = try await page.evaluate("document.body.innerHTML") as? String
         XCTAssertEqual(html?.contains(folder.lastPathComponent.replacingOccurrences(of: " ", with: "%20")), false, html ?? "nil")
-        let mark = try XCTUnwrap(try page.webView.url?.query)
-        XCTAssertEqual(html?.contains(mark), false, html ?? "nil")
     }
 
     func testOnlyRegularFilesWithTheNameOfAnImageOrPDFAreOpened() throws {

@@ -11,8 +11,8 @@ final class LocalImages: NSObject, WKURLSchemeHandler {
     var openFile: (String) -> Int32 = { Darwin.open($0, O_RDONLY | O_NONBLOCK) }
     var readPart: (FileHandle) throws -> Data? = { try $0.read(upToCount: 1_000_000) }
 
-    /// Relative addresses start at the folder.
-    init(folder: URL) { self.folder = folder }
+    /// Relative addresses start at the folder. Its own address could also name this computer.
+    init(folder: URL) { self.folder = URL(fileURLWithPath: folder.path, isDirectory: true) }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let address = task.request.url else { return }
