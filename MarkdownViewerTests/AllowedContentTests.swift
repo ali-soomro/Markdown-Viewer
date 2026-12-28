@@ -44,7 +44,17 @@ final class AllowedContentTests: XCTestCase {
         defer { server.stop() }
         for address in ["http://\(server.host)/a.ttf", "data:font/ttf;base64,\(font.base64EncodedString())"] {
             let page = PageHost(markdown: fontDiagram(address))
-            try await page.wait(until: "[...document.fonts].some(f => f.family === 'Custom' && f.status === 'loaded')")
+            try await page.wait(until: fontLoaded)
+        }
+    }
+
+    /// WebKit lets the page read files that come with the system.
+    func testLocalStylesheetAndFontInADiagramLoad() async throws {
+        for start in ["file://", ""] {
+            let styled = PageHost(markdown: stylesheetDiagram("\(start)/usr/share/misc/mandoc.css"))
+            try await styled.wait(until: "getComputedStyle(document.documentElement).maxWidth !== 'none'")
+            let lettered = PageHost(markdown: fontDiagram("\(start)/System/Library/Fonts/Monaco.ttf"))
+            try await lettered.wait(until: fontLoaded)
         }
     }
 
@@ -65,6 +75,8 @@ final class AllowedContentTests: XCTestCase {
         let blocked = try await page.blocked
         XCTAssertEqual(blocked, [])
     }
+
+    private let fontLoaded = "[...document.fonts].some(f => f.family === 'Custom' && f.status === 'loaded')"
 
     /// `@import` only works at the start of a stylesheet, where Mermaid never puts `themeCSS`, so this uses a label.
     private func stylesheetDiagram(_ address: String) -> String {
