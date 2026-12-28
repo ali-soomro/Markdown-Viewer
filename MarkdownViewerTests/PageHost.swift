@@ -41,7 +41,11 @@ final class PageHost {
     }
 
     func update(markdown: String, baseDirectory: URL? = nil) {
-        hosting.rootView = AnyView(WebView(markdown: markdown, baseDirectory: baseDirectory))
+        update(WebView(markdown: markdown, baseDirectory: baseDirectory))
+    }
+
+    func update(_ view: some View) {
+        hosting.rootView = AnyView(view)
         hosting.layoutSubtreeIfNeeded()
     }
 
