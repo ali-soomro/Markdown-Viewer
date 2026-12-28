@@ -205,15 +205,17 @@
     return Array.from(el.querySelectorAll(':scope > :not(ul, ol, table), :is(li, tr):not(.mermaid *)'));
   }
 
-  // The first visible block that is also in the new document stays where it is. Without one, or at the top of the page,
-  // the share of the page above the window stays the same.
+  // The first visible block that is also in the new document stays where it is. Without one, or at the top or the end of
+  // the page, the share of the page above the window stays the same.
   function preserveScroll(fn) {
     const y = window.scrollY;
     const max = document.documentElement.scrollHeight - window.innerHeight;
     const ratio = max > 0 ? y / max : 0;
+    // While diagrams are drawn, the page can be so short that the window is at its end only for now.
+    const isAtTopOrEnd = (y <= 0 || y >= max - 1) && reading?.y !== y;
     const oldBlocks = currentBlocks(), oldHTML = blockHTML;
     const visible = oldBlocks.map((block, index) => ({ index, rect: block.getBoundingClientRect() }))
-      .filter(({ rect }) => y > 0 && rect.bottom >= 1 && rect.top <= window.innerHeight - 1);
+      .filter(({ rect }) => !isAtTopOrEnd && rect.bottom >= 1 && rect.top <= window.innerHeight - 1);
     // The short source of a diagram can leave the block above the window.
     if (reading?.y === y && reading.top < 0) {
       visible.unshift({ index: oldBlocks.indexOf(reading.block), rect: { top: reading.top } });

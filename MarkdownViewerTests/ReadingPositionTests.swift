@@ -98,20 +98,23 @@ final class ReadingPositionTests: XCTestCase {
         XCTAssertEqual(position as? Int, 100, "Scrolling right after the reload should not be undone")
     }
 
-    func testTextAddedAtTheEndDoesNotMoveTheEnd() async throws {
+    /// Someone who writes at the end wants to see the new text.
+    func testTheEndOfThePageStaysTheEnd() async throws {
         let page = try await openPage()
-        let state = try await page.evaluate("""
-            render(\(quoted(Self.above)));
-            scrollTo(0, bottom());
-            var before = [scrollY, bottom()];
-            render(\(quoted(Self.above + Self.added)));
-            [...before, scrollY]
-            """) as? [Int] ?? []
-        XCTAssertGreaterThan(state.first ?? 0, 0)
-        XCTAssertEqual(Set(state).count, 1, "\(state)")
-        try await waitForFrames(page)
-        let position = try await page.evaluate("scrollY")
-        XCTAssertEqual(position as? Int, state.first)
+        for new in [Self.above + Self.added, Self.added + Self.above, Self.text("Above", 1...40)] {
+            let state = try await page.evaluate("""
+                render(\(quoted(Self.above)));
+                scrollTo(0, bottom());
+                var before = scrollY;
+                render(\(quoted(new)));
+                [before, bottom() - scrollY]
+                """) as? [Int] ?? []
+            XCTAssertGreaterThan(state.first ?? 0, 0)
+            XCTAssertEqual(state.last, 0)
+            try await waitForFrames(page)
+            let distance = try await page.evaluate("bottom() - scrollY") as? Int
+            XCTAssertEqual(distance, 0)
+        }
     }
 
     func testTheTopOfThePageStays() async throws {
