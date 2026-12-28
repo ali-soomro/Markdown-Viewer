@@ -12,12 +12,14 @@
 		B0000000000000000000B003 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A003 /* ContentView.swift */; };
 		B0000000000000000000B004 /* WebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A004 /* WebView.swift */; };
 		B0000000000000000000B005 /* FileWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A005 /* FileWatcher.swift */; };
+		B0000000000000000000B006 /* LinkAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A006 /* LinkAction.swift */; };
 		B0000000000000000000B010 /* Resources in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A011 /* Resources */; };
 		B0000000000000000000B011 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A012 /* AppIcon.icns */; };
 		B0000000000000000000B102 /* MarkdownDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A002 /* MarkdownDocument.swift */; };
 		B0000000000000000000B103 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A003 /* ContentView.swift */; };
 		B0000000000000000000B104 /* WebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A004 /* WebView.swift */; };
 		B0000000000000000000B105 /* FileWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A005 /* FileWatcher.swift */; };
+		B0000000000000000000B106 /* LinkAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A006 /* LinkAction.swift */; };
 		B0000000000000000000B110 /* Resources in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A011 /* Resources */; };
 		B0000000000000000000B111 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A012 /* AppIcon.icns */; };
 		B0000000000000000000B112 /* Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000A010 /* Info.plist */; };
@@ -29,6 +31,7 @@
 		F0000000000000000000A003 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		F0000000000000000000A004 /* WebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebView.swift; sourceTree = "<group>"; };
 		F0000000000000000000A005 /* FileWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileWatcher.swift; sourceTree = "<group>"; };
+		F0000000000000000000A006 /* LinkAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkAction.swift; sourceTree = "<group>"; };
 		F0000000000000000000A010 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F0000000000000000000A011 /* Resources */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources; sourceTree = "<group>"; };
 		F0000000000000000000A012 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
@@ -90,6 +93,7 @@
 				F0000000000000000000A003 /* ContentView.swift */,
 				F0000000000000000000A004 /* WebView.swift */,
 				F0000000000000000000A005 /* FileWatcher.swift */,
+				F0000000000000000000A006 /* LinkAction.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -212,6 +216,7 @@
 				B0000000000000000000B003 /* ContentView.swift in Sources */,
 				B0000000000000000000B004 /* WebView.swift in Sources */,
 				B0000000000000000000B005 /* FileWatcher.swift in Sources */,
+				B0000000000000000000B006 /* LinkAction.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -223,6 +228,7 @@
 				B0000000000000000000B103 /* ContentView.swift in Sources */,
 				B0000000000000000000B104 /* WebView.swift in Sources */,
 				B0000000000000000000B105 /* FileWatcher.swift in Sources */,
+				B0000000000000000000B106 /* LinkAction.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

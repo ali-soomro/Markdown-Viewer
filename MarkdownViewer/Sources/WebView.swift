@@ -24,6 +24,7 @@ struct WebView: NSViewRepresentable, Equatable {
 
         let webView = PageView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
+        webView.unregisterDraggedTypes() // WebKit would load a web address that is dropped here, maybe even before the template.
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
 
@@ -93,7 +94,7 @@ struct WebView: NSViewRepresentable, Equatable {
         weak var webView: WKWebView?
         var bridgeReady = false
         var pendingMarkdown: String?
-        var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+        var workspace = NSWorkspace.shared
         /// The load of the app's own template, the only one that may ever fill the page.
         var templateNavigation: WKNavigation?
         private var templateLoadAllowed = false
@@ -121,7 +122,7 @@ struct WebView: NSViewRepresentable, Equatable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                openURL(url)
+                follow(url)
                 decisionHandler(.cancel)
                 return
             }
@@ -132,6 +133,19 @@ struct WebView: NSViewRepresentable, Equatable {
         func allowsNextLoad() -> Bool {
             defer { templateLoadAllowed = true }
             return !templateLoadAllowed
+        }
+
+        private func follow(_ link: URL) {
+            switch LinkAction(for: link) {
+            case .openOutside(let url):
+                workspace.open(url)
+            case .openHere(let file):
+                workspace.open([file], withApplicationAt: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration())
+            case .showInFinder(let file):
+                workspace.activateFileViewerSelecting([file])
+            case .refuse:
+                break
+            }
         }
     }
 }

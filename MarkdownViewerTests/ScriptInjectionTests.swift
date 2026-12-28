@@ -169,6 +169,14 @@ final class ScriptInjectionTests: XCTestCase {
         try await page.wait(until: "document.querySelector('#content p')?.textContent === 'start'")
     }
 
+    /// WebKit would load a web address that is dropped on the page, maybe even before the template.
+    func testNothingCanBeDroppedOnThePage() async throws {
+        let page = PageHost(markdown: "text")
+        try await page.wait(until: "document.querySelector('#content p')")
+        try await page.settle()
+        XCTAssertEqual(try page.webView.registeredDraggedTypes, [])
+    }
+
     /// The first render can come before loading has finished, so that must not matter.
     func testOnlyTheFirstLoadIsAllowed() {
         let coordinator = WebView.Coordinator()

@@ -8,8 +8,8 @@ final class LinkMenuTests: XCTestCase {
         let page = PageHost(markdown: "[a link](\(address))")
         try await page.wait(until: "document.querySelector('#content a')")
         try await page.settle()
-        var opened: [String] = []
-        try page.coordinator.openURL = { opened.append($0.absoluteString) }
+        let workspace = RecordingWorkspace()
+        try page.coordinator.workspace = workspace
         let navigations = try NavigationRecorder(page)
         let link = try await page.evaluate("(r => [r.left + 5, r.top + 5])(document.querySelector('#content a').getBoundingClientRect())")
         let click = try rightClick(at: XCTUnwrap(link as? [Double]), in: page)
@@ -17,7 +17,7 @@ final class LinkMenuTests: XCTestCase {
         try page.webView.uiDelegate = menu
         try page.webView.rightMouseDown(with: click)
         try await navigations.assertRefused(address, on: page)
-        XCTAssertEqual(opened, [address])
+        XCTAssertEqual(workspace.requests, ["open \(address)"])
     }
 
     /// The page can only be loaded once, so the command would do nothing.
