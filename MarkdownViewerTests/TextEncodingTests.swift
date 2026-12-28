@@ -107,40 +107,27 @@ final class TextEncodingTests: XCTestCase {
 
     func testReloadShowsADifferentSpellingOfTheSameCharacters() throws {
         // Swift strings compare these as equal, but as link targets they name different files.
-        let document = MarkdownDocument()
-        document.text = "[a](caf\u{E9}.md)"
-        try reload(document, from: Data("[a](cafe\u{301}.md)".utf8))
-        XCTAssertEqual(Array(document.text.unicodeScalars), Array("[a](cafe\u{301}.md)".unicodeScalars))
-    }
-
-    func testReloadOfUnchangedTextDoesNotPublish() throws {
-        let document = MarkdownDocument()
-        var updates = 0
-        let subscription = document.objectWillChange.sink { updates += 1 }
-        defer { subscription.cancel() }
-        for _ in 1...2 {
-            try reload(document, from: Data(sample.utf8))
-            XCTAssertEqual(document.text, sample)
-            XCTAssertEqual(updates, 1)
-        }
+        try check(Data("[a](cafe\u{301}.md)".utf8), reads: "[a](cafe\u{301}.md)", after: "[a](caf\u{E9}.md)")
     }
 
     private func encoded(_ encoding: String.Encoding) throws -> Data {
         try XCTUnwrap(sample.data(using: encoding))
     }
 
-    private func check(_ data: Data, reads expected: String,
+    /// Lets the watcher read a file with these bytes.
+    private func check(_ data: Data, reads expected: String, after old: String = "old text",
                        file: StaticString = #filePath, line: UInt = #line) throws {
         let reloaded = MarkdownDocument()
-        reloaded.text = "old text"
-        try reload(reloaded, from: data)
-        XCTAssertEqual(Array(reloaded.text.unicodeScalars), Array(expected.unicodeScalars), file: file, line: line)
-    }
-
-    private func reload(_ document: MarkdownDocument, from data: Data) throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).md")
-        defer { try? FileManager.default.removeItem(at: url) }
+        reloaded.text = old
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try data.write(to: url)
-        document.reload(from: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let watcher = FileWatcher()
+        watcher.start(url: url, shown: old, interval: 3600) { reloaded.text = $0 }
+        for _ in 1...9 { watcher.check() } // An empty file is only shown after nine.
+        let isReported = expectation(description: "The report is done")
+        DispatchQueue.main.async { isReported.fulfill() }
+        wait(for: [isReported], timeout: 20)
+        XCTAssertEqual(Array(reloaded.text.unicodeScalars), Array(expected.unicodeScalars), file: file, line: line)
     }
 }

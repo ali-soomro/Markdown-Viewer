@@ -32,12 +32,6 @@ final class MarkdownDocument: ReferenceFileDocument {
     func snapshot(contentType: UTType) throws -> Never { throw CocoaError(.fileWriteNoPermission) }
 
     func fileWrapper(snapshot: Never, configuration: WriteConfiguration) throws -> FileWrapper {}
-
-    func reload(from url: URL) {
-        guard let data = try? Data(contentsOf: url) else { return }
-        let str = TextDecoder.decode(data)
-        if !str.hasSameScalars(as: text) { text = str }
-    }
 }
 
 extension NSDocument {
