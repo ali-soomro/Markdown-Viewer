@@ -429,9 +429,9 @@ final class PageRecoveryTests: XCTestCase {
         for _ in 0..<1500 where questions.action == nil { try await Task.sleep(nanoseconds: 20_000_000) }
         let load = try XCTUnwrap(questions.action)
         XCTAssertEqual(questions.ask(coordinator, about: webView), .allow)
-        var secondAnswer: WKNavigationActionPolicy?
-        coordinator.webView(webView, decidePolicyFor: load) { secondAnswer = $0 }
-        XCTAssertEqual(secondAnswer, .cancel, "Only once")
+        var laterAnswers: [WKNavigationActionPolicy] = []
+        coordinator.webView(webView, decidePolicyFor: load) { laterAnswers.append($0) }
+        XCTAssertEqual(laterAnswers, [.cancel], "Only once")
         XCTAssertEqual(webView.requests, requests)
     }
 
