@@ -24,6 +24,15 @@ private final class LoadingCoordinator: WebView.Coordinator {
     }
 }
 
+private final class FinishingCoordinator: WebView.Coordinator {
+    private(set) var finished: [WKNavigation?] = []
+
+    override func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        finished.append(navigation)
+        super.webView(webView, didFinish: navigation)
+    }
+}
+
 private final class ImageRequest: NSObject, WKURLSchemeTask {
     let request = URLRequest(url: URL(string: "local-image:///?a.png")!)
     private(set) var isRefused = false
@@ -37,6 +46,7 @@ private final class ImageRequest: NSObject, WKURLSchemeTask {
 /// Writes down what it is asked to do.
 private final class RecordingPage: PageView {
     private(set) var requests: [String] = []
+    private(set) var lastLoad: WKNavigation?
 
     override func stopLoading() {
         requests.append("stop")
@@ -45,7 +55,8 @@ private final class RecordingPage: PageView {
 
     override func loadHTMLString(_ html: String, baseURL: URL?) -> WKNavigation? {
         requests.append(html.isEmpty ? "load nothing" : "load the template")
-        return super.loadHTMLString(html, baseURL: baseURL)
+        lastLoad = super.loadHTMLString(html, baseURL: baseURL)
+        return lastLoad
     }
 
     override func evaluateJavaScript(_ script: String, completionHandler: (@MainActor @Sendable (Any?, (any Error)?) -> Void)? = nil) {
@@ -61,17 +72,31 @@ private final class TrackedMenu: NSMenu {
     override func cancelTrackingWithoutAnimation() { wasClosed = true }
 }
 
-/// Keeps a question by WebKit, so that a test can answer it later. WebKit insists on an answer.
+/// Keeps a question by WebKit, so that the app can answer it later. WebKit raises an exception if it gets no answer, so
+/// this gives one if the test ends before it asks the app.
 private final class QuestionHolder: NSObject, WKNavigationDelegate {
     private var held: (action: WKNavigationAction, decide: (WKNavigationActionPolicy) -> Void)?
-    var isEmpty: Bool { held == nil }
+    var action: WKNavigationAction? { held?.action }
 
-    func take() -> (action: WKNavigationAction, decide: (WKNavigationActionPolicy) -> Void)? {
-        defer { held = nil }
-        return held
+    deinit { held?.decide(.cancel) }
+
+    /// The answer goes to WebKit as it is, just as in the app.
+    func ask(_ coordinator: WebView.Coordinator, about webView: WKWebView) -> WKNavigationActionPolicy? {
+        guard let (action, decide) = held else { return nil }
+        held = nil
+        var answer: WKNavigationActionPolicy?
+        coordinator.webView(webView, decidePolicyFor: action) {
+            answer = $0
+            decide($0)
+        }
+        return answer
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard held == nil else {
+            decisionHandler(.cancel)
+            return XCTFail("There should be only one question")
+        }
         held = (navigationAction, decisionHandler)
     }
 }
@@ -298,14 +323,11 @@ final class PageRecoveryTests: XCTestCase {
         let openFile = images.openFile, readPart = images.readPart, isReading = expectation(description: "An image is being read")
         weak var file: FileHandle?
         let answer = DispatchSemaphore(value: 0), opened = expectation(description: "Only one image is opened")
-        defer {
-            clicks.take()?.decide(.cancel)
-            answer.signal()
-        }
+        defer { answer.signal() }
         coordinator.workspace = workspace
         webView.navigationDelegate = clicks
         try await page.evaluate("document.querySelector('#content a').click()")
-        for _ in 0..<1500 where clicks.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        for _ in 0..<1500 where clicks.action == nil { try await Task.sleep(nanoseconds: 20_000_000) }
         webView.navigationDelegate = coordinator
         images.openFile = {
             opened.fulfill() // fails the second time
@@ -314,7 +336,10 @@ final class PageRecoveryTests: XCTestCase {
         images.readPart = {
             file = $0
             isReading.fulfill() // fails the second time
-            _ = answer.wait(timeout: .now() + 60)
+            guard answer.wait(timeout: .now() + 60) == .success else {
+                XCTFail("The test took too long")
+                throw POSIXError(.ETIMEDOUT)
+            }
             return try readPart($0, $1)
         }
         try await page.evaluate("new Image().src = 'local-image:///?large.png'; 0")
@@ -329,11 +354,7 @@ final class PageRecoveryTests: XCTestCase {
         answer.signal()
         XCTAssertNil(webView.window, "It must not be seen, or get the keyboard or a click, however busy WebKit is")
         XCTAssertIdentical(window.firstResponder, window)
-        let click = try XCTUnwrap(clicks.take())
-        coordinator.webView(webView, decidePolicyFor: click.action) {
-            XCTAssertEqual($0, .cancel)
-            click.decide($0)
-        }
+        XCTAssertEqual(clicks.ask(coordinator, about: webView), .cancel)
         XCTAssertEqual(workspace.requests, [])
         coordinator.pendingMarkdown = "late"
         coordinator.webView(webView, didFinish: coordinator.templateNavigation)
@@ -399,22 +420,19 @@ final class PageRecoveryTests: XCTestCase {
         for _ in 0..<1500 where !coordinator.bridgeReady || webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
         webView.navigationDelegate = questions
         webView.evaluateJavaScript("document.querySelector('#content a').click()", completionHandler: nil)
-        for _ in 0..<1500 where questions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
-        let click = try XCTUnwrap(questions.take())
+        for _ in 0..<1500 where questions.action == nil { try await Task.sleep(nanoseconds: 20_000_000) }
         coordinator.retire()
         let requests = webView.requests
         coordinator.webView(webView, didFinish: coordinator.templateNavigation)
         XCTAssertEqual(webView.requests, requests, "It should not render any more")
-        coordinator.webView(webView, decidePolicyFor: click.action) {
-            XCTAssertEqual($0, .cancel, "Only the app may load that address")
-            click.decide($0)
-        }
-        for _ in 0..<1500 where questions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
-        let load = try XCTUnwrap(questions.take())
-        for expected in [WKNavigationActionPolicy.allow, .cancel] { // only once
-            coordinator.webView(webView, decidePolicyFor: load.action) { XCTAssertEqual($0, expected) }
-        }
-        load.decide(.allow)
+        XCTAssertEqual(questions.ask(coordinator, about: webView), .cancel, "Only the app may load that address")
+        for _ in 0..<1500 where questions.action == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        let load = try XCTUnwrap(questions.action)
+        XCTAssertEqual(questions.ask(coordinator, about: webView), .allow)
+        var laterAnswers: [WKNavigationActionPolicy] = []
+        coordinator.webView(webView, decidePolicyFor: load) { laterAnswers.append($0) }
+        XCTAssertEqual(laterAnswers, [.cancel], "Only once")
+        XCTAssertEqual(webView.requests, requests)
     }
 
     func testAPageWithoutAProcessLoadsNothingWhenItGoes() {
@@ -426,18 +444,21 @@ final class PageRecoveryTests: XCTestCase {
     }
 
     func testAnOldPageDoesNotLoadItsTemplateLate() async throws {
-        let coordinator = WebView.Coordinator(), webView = RecordingPage(), decisions = QuestionHolder()
+        let coordinator = FinishingCoordinator(), webView = RecordingPage(), decisions = QuestionHolder()
         webView.navigationDelegate = decisions
         coordinator.webView = webView
         coordinator.loadTemplate(for: old)
-        for _ in 0..<1500 where decisions.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
-        let load = try XCTUnwrap(decisions.take())
+        for _ in 0..<1500 where decisions.action == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNotNil(decisions.action)
+        webView.navigationDelegate = coordinator // WebKit also asks about the empty page, and insists on an answer.
         coordinator.retire()
+        let emptyLoad = webView.lastLoad
+        XCTAssertNotNil(emptyLoad)
+        XCTAssertEqual(decisions.ask(coordinator, about: webView), .cancel)
+        for _ in 0..<1500 where coordinator.finished.isEmpty || webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertFalse(webView.isLoading)
+        XCTAssertEqual(coordinator.finished, [emptyLoad], "Only the empty page should load")
         XCTAssertEqual(webView.requests, ["load the template", "stop", "load nothing"])
-        coordinator.webView(webView, decidePolicyFor: load.action) {
-            XCTAssertEqual($0, .cancel)
-            load.decide($0)
-        }
     }
 
     func testThePageTakesTheKeyboardOnlyWhenNothingElseHasIt() async throws {
